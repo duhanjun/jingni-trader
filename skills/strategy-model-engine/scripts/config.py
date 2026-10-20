@@ -1,6 +1,7 @@
 """
 模型引擎专属配置
 """
+
 import os
 
 # ── 模型选择 ──────────────────────────────
@@ -10,6 +11,12 @@ MODEL_TYPE = os.environ.get("MODEL_TYPE", "lightgbm")
 # ── 模型存储目录 ──────────────────────────
 _WORK_DIR = os.environ.get("QUANT_WORK_DIR", "./workspace")
 MODEL_DIR = os.environ.get("MODEL_DIR", os.path.join(_WORK_DIR, "models"))
+
+# ── 模型文件保留策略（F7，2026-08-31）──────────────────────────
+# 每次训练落一个 model_<ts>.pkl，此前只增不删（无回收增长）。保留最近 N 个。
+# ⚠️ 回收只针对 model_<ts>.pkl；固定名指针 model_latest.pkl 永不回收
+# （master 的 EXPECTED_ARTIFACTS["MODEL"] 缓存键依赖它）。
+MODEL_KEEP_N = int(os.environ.get("MODEL_KEEP_N", 5))
 
 # ── 超参数优化 ────────────────────────────
 OPTUNA_TRIALS = int(os.environ.get("OPTUNA_TRIALS", 100))

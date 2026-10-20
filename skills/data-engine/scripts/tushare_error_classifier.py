@@ -7,6 +7,7 @@ Tushare 错误分类器
 - NetworkError        → 网络问题，可重试或切下一个源
 - InvalidParameterError → 参数错误，不切换
 """
+
 from __future__ import annotations
 
 import re

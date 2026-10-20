@@ -53,7 +53,8 @@ docker run -it registry.cn-shanghai.aliyuncs.com/akfamily/aktools:jupyter python
 **版本校验**：
 ```python
 import akshare as ak
-print(ak.__version__)   # 文档基准版本：1.18.91
+
+print(ak.__version__)  # 文档基准版本：1.18.91
 ```
 
 **HTTP API（跨语言）**：AKShare 提供 `AKTools` 将接口以 HTTP 服务暴露，供非 Python 语言调用。
@@ -191,9 +192,9 @@ print(fund_open_fund_info_em_df)
 ```python
 import akshare as ak
 
-gdp_df = ak.macro_china_gdp_yearly()       # GDP 年率
-cpi_df = ak.macro_china_cpi_yearly()       # CPI 年率
-m2_df = ak.macro_china_m2_yearly()         # M2 货币供应年率
+gdp_df = ak.macro_china_gdp_yearly()  # GDP 年率
+cpi_df = ak.macro_china_cpi_yearly()  # CPI 年率
+m2_df = ak.macro_china_m2_yearly()  # M2 货币供应年率
 print(gdp_df.head(), cpi_df.head(), m2_df.head())
 ```
 
@@ -246,4 +247,115 @@ print(info)
 
 ---
 
+## 六、涨停池（zt_pool）专题 —— REQ-CITONG-RESUME
+
+> 本章为 **2026-09-02 本机实测**（akshare **1.18.81** / Python 3.13.8 / 盘中 16:29–16:41）新增。
+> 此前本文件对涨停池**零覆盖**。data-engine 的 `market_limit_up_pool` data_type 即本章落地实现，
+> 取数代码见 `scripts/adapters/akshare_adapter.py::get_limit_up_pool`。
+
+### 6.1 五个接口与实测返回
+
+| data-engine 池标识 | 接口 | 中文名 | 实测条数 | 单次耗时 | 字段数 |
+|---|---|---|---|---|---|
+| `limit_up` | `stock_zt_pool_em(date=)` | 涨停股池 | 52 | 0.86s（首次）/ 0.4s（后续） | 16 |
+| `previous` | `stock_zt_pool_previous_em(date=)` | 昨日涨停股池 | 83 | 0.45s | 16 |
+| `strong` | `stock_zt_pool_strong_em(date=)` | 强势股池 | 271 | 0.44s | 16 |
+| `zabang` | `stock_zt_pool_zbgc_em(date=)` | 炸板股池 | 15 | 0.40s | 16 |
+| `dieting` | `stock_zt_pool_dtgc_em(date=)` | 跌停股池 | 8 | 0.41s | 16 |
+
+调用示例：
+
+```python
+import akshare as ak
+
+df = ak.stock_zt_pool_em(date="20260902")  # date 为 YYYYMMDD 字符串
+```
+
+交叉自洽校验：涨停 ∩ 炸板 代码交集 = 0（两池互斥，符合预期）；
+`previous_em(date=D)` 条数 = `zt_pool_em(date=D-1)` 条数，两接口口径自洽。
+
+### 6.2 真实字段名（⚠️ 按候选名检索会漏命中）
+
+| 字段 | dtype | 说明 |
+|---|---|---|
+| 代码 / 名称 | object | 代码为 6 位纯数字，无后缀 |
+| 涨跌幅 / 最新价 / 成交额 / 流通市值 / 总市值 / 换手率 | float/int | 金额单位为**元**，换手率单位为 **%** |
+| **封板资金** | int64 | **封单金额（元），盘中实时**。⚠️ 名字是「封板资金」，不是「封单金额 / 封成比 / 封单」——按后者检索**漏命中** |
+| **首次封板时间** / **最后封板时间** | object | HHMMSS 字符串，左补零 |
+| **炸板次数** | int64 | 封板质量反向指标 |
+| **涨停统计** | object | `"N/M"` = 统计天数/涨停次数（源码 `days + "/" + ct`），如 `4/3` = 4 天 3 板 |
+| **连板数** | int64 | 连续涨停板数（昨日涨停池同名列为「昨日连板数」，跌停池为「连续跌停」） |
+| **所属行业** | object | 申万行业 |
+
+其余四池特有列：涨停价、涨速、振幅、是否新高、量比、入选理由、昨日封板时间、
+动态市盈率、封单资金（跌停池，同义于封板资金）、板上成交额、开板次数。
+
+### 6.3 两个工程陷阱（实现已防护，变更勿删）
+
+**陷阱 1 —— 未来日期返回实时池，不返回空**
+
+```
+date=20260903 (未来): rows=52   ← 非 0
+date=20260905 / 20261001 / 20270101: rows=52
+```
+
+上游对 `date > 今日` 回吐**当前实时池**，会被下游误读成未来交易日的历史数据。
+→ `get_limit_up_pool` 自校验 `trade_date <= today`，越界抛 `InvalidParameterError`，且不发起任何上游调用。
+
+**陷阱 2 —— 非交易日/休市日返回空 DataFrame 且无列**
+
+```
+date=20260830 (周日) / 20260101 (元旦): type=DataFrame len=0 columns=[]
+df["封板资金"] → KeyError: '封板资金'
+```
+
+`KeyError` 不在 `FALLBACK_TRIGGERING_ERRORS` 白名单内 —— 既不降级也不给可读错误，表现为静默无数据。
+→ 取列前先判 `df.empty`，五池皆空则抛 `DataNotFoundError`（可降级）。
+
+### 6.4 两个真实能力边界（不藏）
+
+1. **历史窗口仅约 2–3 周，不可用于长周期回测。**
+   涨停池实测：T-1=83 / T-2=88 / T-8=65 / T-16(T-17)=106 / T-19=63 / **T-21 起返回 0**（且不严格连续）。
+   炸板/跌停池另有一条更严的硬边界：超出约 30 个交易日时**抛 ValueError**
+   「炸板股池只能获取最近 30 个交易日的数据」（实测 20260101、20260803 均触发）。
+   → 该 data_type 只能服务「当日 + 近 2–3 周」；情绪周期复盘/长周期回测须另找数据源。
+2. **题材（概念）标签取不到。**
+   `stock_board_concept_name_em()` / `stock_board_concept_cons_em()` / `stock_board_industry_name_em()`
+   实测**连续 2 次** `ConnectionError`（Remote end closed，单次耗时 18–19s）。
+   → 涨停池**只有「所属行业」（申万）**，没有题材标签；「题材龙头」判断只能靠
+   web_search 非结构化涨停复盘兜（IC-031 允许非结构化用途）。
+
+### 6.5 可派生字段（本地计算，不额外调接口）
+
+| 派生列 | 公式 | 用途 |
+|---|---|---|
+| `seal_amount_ratio`（封成比） | 封板资金 / 成交额 | 封单相对当日成交的强度 |
+| `seal_circ_mv_ratio` | 封板资金 / 流通市值 | 封单占盘子比重 |
+| `seal_volume` | 封板资金 / 最新价 | 封单量（股） |
+| `stats_days` / `stats_boards` | 涨停统计 `"N/M"` 拆分 | 区分「真连板」与「断层人气股」 |
+| `stat_break_rate`（炸板率） | 炸板池家数 /(涨停池 + 炸板池) | 当日打板情绪的反向指标 |
+
+实测样本（2026-09-02 盘中，按封成比 Top3）：
+
+```
+代码    名称    连板数 涨停统计 封板资金     成交额     封成比 封单占流通市值 炸板 首次封板 所属行业
+601086 国芳集团   4    4/4   306,061,410  64,402,200  4.75  0.0414   0   092500  一般零售
+000892 欢瑞世纪   3    3/3   394,979,265 113,256,255  3.49  0.1069   0   092500  影视院线
+600892 大晟文化   3    3/3   133,568,100  60,004,530  2.23  0.0446   0   092503  游戏Ⅱ
+```
+
+### 6.6 data-engine 接线映射
+
+| 项 | 值 |
+|---|---|
+| data_type | `market_limit_up_pool`（24 项注册之一） |
+| 适配器方法 | `AkshareAdapter.get_limit_up_pool(trade_date=)` |
+| 落盘产物 | `market_limit_up_pool.parquet`（artifact_key `MARKET_LIMIT_UP_POOL`） |
+| 缓存 | `GLOBAL_CACHE_TYPES`（全市场截面，无 symbol 维度 → `all.parquet`） |
+| TTL | **60s**（盘中实时快照，与 `market_realtime` 同口径） |
+| 降级 | local（缓存）→ westock/baostock（不支持，跳过）→ **akshare**（唯一真实源）→ websearch（不支持结构化涨停池，空转） |
+| 兜底 | 非必需项，取不到即跳过；「涨停复盘」由 agent/IR 层用 web_search 非结构化完成 |
+
 > 文档基准：AKShare **1.18.91**；接口签名与示例以官方文档/README 为准，升级后请以 `ak.interface_info` 核实。
+
+---

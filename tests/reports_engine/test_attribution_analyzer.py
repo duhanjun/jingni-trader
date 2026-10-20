@@ -12,6 +12,7 @@
 - get_stress_period_performance() A 股压力期表现
 - get_consecutive_stats() 连胜/连败统计
 """
+
 from __future__ import annotations
 
 import os
@@ -95,10 +96,27 @@ class TestAttributionAnalyzer:
         """加载含 2+ 条记录的 ledger.jsonl，返回 True 且记录数正确。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         position_after_shares=100, nav_after=1_000_000.0),
-            _make_record("exec_002", "2024-01-16", "000001.SZ", "sell", 100, 11.0,
-                         stamp_tax=1.0, position_after_shares=0, nav_after=1_000_089.0),
+            _make_record(
+                "exec_001",
+                "2024-01-15",
+                "000001.SZ",
+                "buy",
+                100,
+                10.0,
+                position_after_shares=100,
+                nav_after=1_000_000.0,
+            ),
+            _make_record(
+                "exec_002",
+                "2024-01-16",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                stamp_tax=1.0,
+                position_after_shares=0,
+                nav_after=1_000_089.0,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -136,8 +154,7 @@ class TestAttributionAnalyzer:
         lines = [
             json.dumps(_make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0)),
             "{bad json line",
-            json.dumps(_make_record("exec_002", "2024-01-16", "000001.SZ", "sell", 100, 11.0,
-                                    stamp_tax=1.0)),
+            json.dumps(_make_record("exec_002", "2024-01-16", "000001.SZ", "sell", 100, 11.0, stamp_tax=1.0)),
             "not a json at all",
         ]
         ledger_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -160,10 +177,18 @@ class TestAttributionAnalyzer:
         """买 100 股再卖 100 股 → 1 个 round-trip，买卖价正确。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0, slippage_cost=0.5),
-            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 11.0,
-                         commission=5.0, stamp_tax=1.0, slippage_cost=0.5),
+            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0, commission=5.0, slippage_cost=0.5),
+            _make_record(
+                "exec_002",
+                "2024-01-20",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                commission=5.0,
+                stamp_tax=1.0,
+                slippage_cost=0.5,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -184,12 +209,29 @@ class TestAttributionAnalyzer:
         """买 200 股，分两次卖 100 股 → 2 个 round-trip。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 200, 10.0,
-                         commission=10.0, slippage_cost=1.0),
-            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 11.0,
-                         commission=5.0, stamp_tax=1.0, slippage_cost=0.5),
-            _make_record("exec_003", "2024-01-25", "000001.SZ", "sell", 100, 12.0,
-                         commission=5.0, stamp_tax=1.2, slippage_cost=0.5),
+            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 200, 10.0, commission=10.0, slippage_cost=1.0),
+            _make_record(
+                "exec_002",
+                "2024-01-20",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                commission=5.0,
+                stamp_tax=1.0,
+                slippage_cost=0.5,
+            ),
+            _make_record(
+                "exec_003",
+                "2024-01-25",
+                "000001.SZ",
+                "sell",
+                100,
+                12.0,
+                commission=5.0,
+                stamp_tax=1.2,
+                slippage_cost=0.5,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -237,10 +279,28 @@ class TestAttributionAnalyzer:
         """
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0, stamp_tax=0.0, slippage_cost=0.0),
-            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 11.0,
-                         commission=5.0, stamp_tax=1.0, slippage_cost=0.0),
+            _make_record(
+                "exec_001",
+                "2024-01-15",
+                "000001.SZ",
+                "buy",
+                100,
+                10.0,
+                commission=5.0,
+                stamp_tax=0.0,
+                slippage_cost=0.0,
+            ),
+            _make_record(
+                "exec_002",
+                "2024-01-20",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                commission=5.0,
+                stamp_tax=1.0,
+                slippage_cost=0.0,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -271,12 +331,39 @@ class TestAttributionAnalyzer:
         """验证 total_trades / total_buys / total_sells / total_commission 等字段。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0, stamp_tax=0.0, slippage_cost=0.5),
-            _make_record("exec_002", "2024-01-16", "600000.SH", "buy", 200, 20.0,
-                         commission=8.0, stamp_tax=0.0, slippage_cost=1.0),
-            _make_record("exec_003", "2024-01-20", "000001.SZ", "sell", 100, 11.0,
-                         commission=5.0, stamp_tax=1.0, slippage_cost=0.5),
+            _make_record(
+                "exec_001",
+                "2024-01-15",
+                "000001.SZ",
+                "buy",
+                100,
+                10.0,
+                commission=5.0,
+                stamp_tax=0.0,
+                slippage_cost=0.5,
+            ),
+            _make_record(
+                "exec_002",
+                "2024-01-16",
+                "600000.SH",
+                "buy",
+                200,
+                20.0,
+                commission=8.0,
+                stamp_tax=0.0,
+                slippage_cost=1.0,
+            ),
+            _make_record(
+                "exec_003",
+                "2024-01-20",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                commission=5.0,
+                stamp_tax=1.0,
+                slippage_cost=0.5,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -311,14 +398,10 @@ class TestAttributionAnalyzer:
         """
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0),
-            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 12.0,
-                         commission=5.0, stamp_tax=1.0),
-            _make_record("exec_003", "2024-02-01", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0),
-            _make_record("exec_004", "2024-02-10", "000001.SZ", "sell", 100, 8.0,
-                         commission=5.0, stamp_tax=1.0),
+            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0, commission=5.0),
+            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 12.0, commission=5.0, stamp_tax=1.0),
+            _make_record("exec_003", "2024-02-01", "000001.SZ", "buy", 100, 10.0, commission=5.0),
+            _make_record("exec_004", "2024-02-10", "000001.SZ", "sell", 100, 8.0, commission=5.0, stamp_tax=1.0),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -388,10 +471,28 @@ class TestAttributionAnalyzer:
         """验证 total_turnover / cost_ratio_bps / slippage_ratio_bps。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         commission=5.0, stamp_tax=0.0, slippage_cost=1.0),
-            _make_record("exec_002", "2024-01-20", "000001.SZ", "sell", 100, 11.0,
-                         commission=5.0, stamp_tax=1.0, slippage_cost=1.0),
+            _make_record(
+                "exec_001",
+                "2024-01-15",
+                "000001.SZ",
+                "buy",
+                100,
+                10.0,
+                commission=5.0,
+                stamp_tax=0.0,
+                slippage_cost=1.0,
+            ),
+            _make_record(
+                "exec_002",
+                "2024-01-20",
+                "000001.SZ",
+                "sell",
+                100,
+                11.0,
+                commission=5.0,
+                stamp_tax=1.0,
+                slippage_cost=1.0,
+            ),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -419,12 +520,11 @@ class TestAttributionAnalyzer:
         """含 nav_after 字段的记录，验证返回 pandas Series 且日期正确。"""
         mod = _load_analyzer()
         records = [
-            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0,
-                         nav_after=1_000_000.0),
-            _make_record("exec_002", "2024-01-16", "000001.SZ", "sell", 100, 11.0,
-                         stamp_tax=1.0, nav_after=1_000_100.0),
-            _make_record("exec_003", "2024-01-17", "600000.SH", "buy", 100, 20.0,
-                         nav_after=1_000_050.0),
+            _make_record("exec_001", "2024-01-15", "000001.SZ", "buy", 100, 10.0, nav_after=1_000_000.0),
+            _make_record(
+                "exec_002", "2024-01-16", "000001.SZ", "sell", 100, 11.0, stamp_tax=1.0, nav_after=1_000_100.0
+            ),
+            _make_record("exec_003", "2024-01-17", "600000.SH", "buy", 100, 20.0, nav_after=1_000_050.0),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 
@@ -455,12 +555,9 @@ class TestAttributionAnalyzer:
         """
         mod = _load_analyzer()
         records = [
-            _make_record("d1", "2020-01-20", "000001.SZ", "buy", 100, 10.0,
-                         nav_after=1_000_000.0),
-            _make_record("d2", "2020-02-10", "000001.SZ", "buy", 100, 9.0,
-                         nav_after=900_000.0),
-            _make_record("d3", "2020-03-23", "000001.SZ", "buy", 100, 9.5,
-                         nav_after=950_000.0),
+            _make_record("d1", "2020-01-20", "000001.SZ", "buy", 100, 10.0, nav_after=1_000_000.0),
+            _make_record("d2", "2020-02-10", "000001.SZ", "buy", 100, 9.0, nav_after=900_000.0),
+            _make_record("d3", "2020-03-23", "000001.SZ", "buy", 100, 9.5, nav_after=950_000.0),
         ]
         ledger_path = _write_ledger(tmp_path, records)
 

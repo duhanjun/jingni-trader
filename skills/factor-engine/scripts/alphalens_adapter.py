@@ -7,10 +7,13 @@ Alphalens 数据格式适配器与报告生成
 
 设计要点
 --------
-- 默认开关由环境变量 ``QUANT_ALPHALENS_REPORT`` 控制（0/1，默认 0）
+- 默认开关由环境变量 ``QUANT_ALPHALENS_REPORT`` 控制（0/1，默认 1；
+  2026-10-14 Damon 裁定默认开启，显式设 0 可关闭）
 - alphalens-reloaded 缺失时 try/except 静默跳过，主流程不阻塞
 - matplotlib 使用 Agg 无头模式，避免 Windows 显示问题
-- 每个因子输出 4 PNG + 1 HTML + 1 JSON（8 必填字段）
+- 原生路径每因子输出 4 PNG + 1 HTML + 1 JSON（8 必填字段）；Windows 恒走
+  方案 C（指标 JSON + 精简 HTML，无 PNG），仅非 Windows 且 QUANT_ALPHALENS_NATIVE=1
+  时才进原生路径
 - 若 alphalens-reloaded 不可用，自动降级到方案 C（自研轻量分层回测）
 
 PRD：docs/01-archive/prd/factor-alphalens-integration.md（历史归档，实现口径以本文件与 config_guide.md 为准）
@@ -37,13 +40,116 @@ logger = logging.getLogger("alphalens_adapter")
 # 模块顶层即把本脚本所在目录（scripts 包的父目录）注入 sys.path，使无论是主进程
 # 还是 spawn 子进程 import scripts.* 均可成功。
 _FACTOR_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
-if _FACTOR_ENGINE_DIR not in sys.path:
-    sys.path.insert(0, _FACTOR_ENGINE_DIR)
+while _FACTOR_ENGINE_DIR in sys.path:
+    sys.path.remove(_FACTOR_ENGINE_DIR)
+sys.path.insert(0, _FACTOR_ENGINE_DIR)  # 先移除再置顶（syspath.shadowing 门禁处方：只判存在不保证优先）
 
 # 单因子完整报告（alphalens 原生 tear sheet 计算）的超时护栏（秒）。
 # alphalens-reloaded 在极端/合成数据上可能长时间不收敛甚至挂起，
 # 超时后降级到方案 C，避免阻塞整个 FACTOR→REPORT 流程。
 ALPHALENS_FULL_REPORT_TIMEOUT = float(os.environ.get("ALPHALENS_REPORT_TIMEOUT", "60"))
+
+# ----------------------------------------------------------------------
+# simulation_only 标记注入（OPEN-2026-0901-01 / P0 合规硬约束）
+# ----------------------------------------------------------------------
+# 背景：本文件用「内联 HTML f-string 模板」拼报告，绕开了 reports-engine 的统一
+# 注入通道，是 simulation_only 治理（OPEN-2026-0828-07）三次根治后仍未覆盖的
+# 第四条渲染路径。故在本文件显式接入单一事实源注入器，覆盖全部 3 个写盘点。
+#
+# 跨目录导入方式选型说明：
+#   注入器位于 ../reports-engine/scripts/simulation_only_mark.py，本文件位于
+#   factor-engine/scripts/。两者目录名同为 `scripts`，但**不是同一个包**（无共同
+#   父包 __init__.py）。若改用 sys.path 插入 + `import scripts.xxx`，会与
+#   factor-engine/scripts 争抢顶层模块名 `scripts`——本仓已发生过同类污染事故
+#   （见 tests/factor_engine/conftest.py 记载的 OPEN-2026-0816-01）。
+#   故采用 importlib.util.spec_from_file_location 以**私有模块名**加载：
+#   不修改 sys.path、不产生顶层 `scripts` 键、不依赖包结构，隔离性最强。
+#
+# 失败语义（重要）：注入器找不到时**显式 raise**，绝不静默跳过。
+#   「静默跳过」等价于「写了检查但从不执行」，本仓已登记两次同型缺陷；而本标记
+#   属合规硬约束，产出无标记报告的风险高于中断渲染。
+_SIM_ONLY_MARK_FILENAME = "simulation_only_mark.py"
+_SIM_ONLY_MARK_MODULE_NAME = "_jt_simulation_only_mark"
+_SIM_ONLY_MARK_ENV = "JT_SIMULATION_ONLY_MARK_PATH"
+_SIM_ONLY_MARK_CACHE = None
+
+
+def _load_simulation_only_mark():
+    """加载 reports-engine 的 simulation_only 注入器（单一事实源）。
+
+    查找顺序：
+      1. 环境变量 JT_SIMULATION_ONLY_MARK_PATH（测试 / 应急覆写用）
+      2. 相对本文件的 ../reports-engine/scripts/simulation_only_mark.py
+      3. 沿父目录向上（最多 6 层）搜索 reports-engine/scripts/simulation_only_mark.py
+
+    返回:
+        已加载的注入器模块。
+
+    异常:
+        RuntimeError: 所有候选路径均不存在。此处刻意不降级——无标记产物不可接受。
+    """
+    cached = globals().get("_SIM_ONLY_MARK_CACHE")
+    if cached is not None:
+        return cached
+
+    here = os.path.abspath(__file__)
+    candidates = []
+
+    env_path = os.environ.get(_SIM_ONLY_MARK_ENV)
+    if env_path:
+        candidates.append(env_path)
+
+    # 相对定位：本文件 <skill-root>/factor-engine/scripts/alphalens_adapter.py
+    #         → 注入器 <skill-root>/reports-engine/scripts/simulation_only_mark.py
+    candidates.append(
+        os.path.join(
+            os.path.dirname(os.path.dirname(here)),
+            "reports-engine",
+            "scripts",
+            _SIM_ONLY_MARK_FILENAME,
+        )
+    )
+
+    # 向上有限层搜索（有界，防无界遍历）
+    cur = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+    for _ in range(6):
+        candidate = os.path.join(cur, "reports-engine", "scripts", _SIM_ONLY_MARK_FILENAME)
+        if candidate not in candidates:
+            candidates.append(candidate)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        import importlib.util as _ilu
+
+        spec = _ilu.spec_from_file_location(_SIM_ONLY_MARK_MODULE_NAME, path)
+        if spec is None or spec.loader is None:
+            continue
+        module = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        globals()["_SIM_ONLY_MARK_CACHE"] = module
+        return module
+
+    raise RuntimeError(
+        "simulation_only 注入器缺失：未能在任一候选位置找到 "
+        f"{_SIM_ONLY_MARK_FILENAME}（已尝试 {candidates}）。"
+        "该标记为合规硬约束，禁止静默跳过；请检查 reports-engine skill 是否完整，"
+        f"或通过环境变量 {_SIM_ONLY_MARK_ENV} 显式指定注入器路径。"
+    )
+
+
+def _mark_report_data(report_data):
+    """给 JSON 报告字典注入 simulation_only=true（幂等）。"""
+    return _load_simulation_only_mark().inject_simulation_only(report_data)
+
+
+def _mark_report_html(html):
+    """给 HTML 报告注入 simulation_only meta（幂等；无 <head> 时原样返回）。"""
+    return _load_simulation_only_mark().inject_simulation_only_meta(html)
 
 
 def _mp_init_path():
@@ -53,8 +159,9 @@ def _mp_init_path():
     worker（来自 scripts.alphalens_adapter）时抛 ModuleNotFoundError。initializer 在子进程
     启动早期注入 path，确保 import scripts.* 成功。
     """
-    if _FACTOR_ENGINE_DIR not in sys.path:
-        sys.path.insert(0, _FACTOR_ENGINE_DIR)
+    while _FACTOR_ENGINE_DIR in sys.path:
+        sys.path.remove(_FACTOR_ENGINE_DIR)
+    sys.path.insert(0, _FACTOR_ENGINE_DIR)  # 先移除再置顶（syspath.shadowing 门禁处方：只判存在不保证优先）
 
 
 def _alphalens_full_worker(factor_df, price_df, output_dir, factor_name):
@@ -123,8 +230,8 @@ def _run_alphalens_full_with_timeout(factor_df, price_df, output_dir, factor_nam
 
 
 def is_alphalens_enabled() -> bool:
-    """检查环境变量是否启用 alphalens 报告"""
-    return os.environ.get("QUANT_ALPHALENS_REPORT", "0") == "1"
+    """检查环境变量是否启用 alphalens 报告（默认开启，显式设 0 关闭）"""
+    return os.environ.get("QUANT_ALPHALENS_REPORT", "1") == "1"
 
 
 def _alphalens_available() -> bool:
@@ -289,6 +396,8 @@ class AlphalensAdapter:
 
         # 提取关键指标到 JSON（供 reports-engine 引用）
         metrics = AlphalensAdapter._extract_metrics(factor_data, factor_name)
+        # OPEN-2026-0901-01：写盘点 1/3 —— 完整版 JSON 产物注入 simulation_only
+        metrics = _mark_report_data(metrics)
         with open(paths["metrics_json"], "w", encoding="utf-8") as f:
             json.dump(metrics, f, ensure_ascii=False, indent=2)
 
@@ -463,6 +572,8 @@ class AlphalensAdapter:
 </html>"""
 
         html_path = Path(paths["html"])
+        # OPEN-2026-0901-01：写盘点 2/3 —— 完整版 HTML 产物注入 simulation_only meta
+        html = _mark_report_html(html)
         html_path.write_text(html, encoding="utf-8")
 
     # ------------------------------------------------------------------
@@ -555,11 +666,15 @@ def _fallback_layered_backtest(
         prefix = factor_name
 
         # 1. 合并因子与价格，按 date 截面分层
-        merged = (
-            factor_df[["date", "code", factor_name]]
-            .merge(price_df[["date", "code", "close"]], on=["date", "code"], how="inner")
-            .dropna(subset=[factor_name, "close"])
-        )
+        # 统一 date 列类型：因子侧（factor_data.parquet）与价格侧（cleaned_data.parquet）
+        # 的 date 可能一个是 datetime64、一个是字符串（westock 适配器返回字符串日期），
+        # 混合类型 merge 会得到空结果。
+        _f = factor_df[["date", "code", factor_name]].copy()
+        _p = price_df[["date", "code", "close"]].copy()
+        for _d in (_f, _p):
+            if "date" in _d.columns and not pd.api.types.is_datetime64_any_dtype(_d["date"]):
+                _d["date"] = pd.to_datetime(_d["date"])
+        merged = _f.merge(_p, on=["date", "code"], how="inner").dropna(subset=[factor_name, "close"])
 
         if merged.empty:
             logger.warning(f"方案 C: 因子 {factor_name} 合并后为空")
@@ -577,7 +692,10 @@ def _fallback_layered_backtest(
             except Exception:
                 return pd.Series([np.nan] * len(group), index=group.index)
 
-        merged["quantile"] = merged.groupby("date", group_keys=False).apply(_quantile_assign)
+        # 只对需要用到的列做 apply（不含分组列 date）：pandas 2.2+ 对
+        # 「apply 时把分组列一并传入」标记 FutureWarning，pandas 3 起会直接改语义。
+        # 用列选择而非 include_groups= 是为了兼容 pandas 2.0/2.1（该参数 2.2 才有）。
+        merged["quantile"] = merged.groupby("date", group_keys=False)[[factor_name]].apply(_quantile_assign)
 
         # 4. 计算各分层前瞻收益均值（取最短周期）
         period_col = f"fwd_{forward_periods[0]}d"
@@ -603,7 +721,7 @@ def _fallback_layered_backtest(
                 is_top=lambda x: x["quantile"] == top_q,
                 is_bot=lambda x: x["quantile"] == bot_q,
             )
-            .groupby("date")
+            .groupby("date")[["is_top", "is_bot", period_col]]
             .apply(lambda g: g.loc[g.is_top, period_col].mean() - g.loc[g.is_bot, period_col].mean())
             .dropna()
         )
@@ -613,7 +731,7 @@ def _fallback_layered_backtest(
         # 6. IC（因子值 vs 前瞻收益的 Spearman 相关）
         ic_series = (
             merged.dropna(subset=[factor_name, period_col])
-            .groupby("date")
+            .groupby("date")[[factor_name, period_col]]
             .apply(lambda g: g[factor_name].corr(g[period_col], method="spearman"))
             .dropna()
         )
@@ -655,12 +773,15 @@ def _fallback_layered_backtest(
         }
 
         # 写 JSON
+        # OPEN-2026-0901-01：写盘点 3a/3 —— fallback JSON 产物注入 simulation_only
+        metrics = _mark_report_data(metrics)
         metrics_path = output_dir / f"{prefix}_metrics.json"
         metrics_path.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # 写简化 HTML（无 PNG）
+        # OPEN-2026-0901-01：写盘点 3b/3 —— fallback HTML 产物注入 simulation_only meta
         html_path = output_dir / f"{prefix}_report.html"
-        html_path.write_text(_fallback_html(factor_name, metrics), encoding="utf-8")
+        html_path.write_text(_mark_report_html(_fallback_html(factor_name, metrics)), encoding="utf-8")
 
         logger.info(f"方案 C 报告已生成（无 PNG）: {metrics_path}")
         return {

@@ -8,6 +8,7 @@
 
 关键路径：数据缺失容错、权重文件加载、HTML 输出正确性
 """
+
 from __future__ import annotations
 
 import json
@@ -30,14 +31,14 @@ def _load_portfolio_module():
             sys.modules.pop(key, None)
 
     # mock 重量级依赖
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
     init_py = os.path.join(REPORTS_SCRIPTS, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[REPORTS_SCRIPTS],
     )
     pkg = ilu.module_from_spec(spec)

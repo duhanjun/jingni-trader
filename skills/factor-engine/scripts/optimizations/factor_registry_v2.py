@@ -19,10 +19,11 @@
 
 注意：本文件为独立验证模块，不依赖 jingni-trader 的 scripts.config。
 """
+
 from __future__ import annotations
 
 import logging
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, List, Callable
 from collections import OrderedDict
 
 import numpy as np
@@ -35,6 +36,7 @@ logger = logging.getLogger("factor_registry_v2")
 # 因子元数据与注册表
 # ---------------------------------------------------------------------------
 
+
 class FactorMeta:
     """因子元数据，借鉴 Qlib Alpha158 的分类设计。"""
 
@@ -45,7 +47,7 @@ class FactorMeta:
         name: str,
         category: str = "custom",
         description: str = "",
-        dependencies: Optional[List[str]] = None,
+        dependencies: List[str] | None = None,
     ):
         self.name = name
         self.category = category
@@ -68,7 +70,7 @@ class FactorRegistry:
     """
 
     def __init__(self):
-        self._factors: "OrderedDict[str, Callable]" = OrderedDict()
+        self._factors: OrderedDict[str, Callable] = OrderedDict()
         self._metas: Dict[str, FactorMeta] = {}
 
     def register(
@@ -76,18 +78,20 @@ class FactorRegistry:
         name: str,
         category: str = "custom",
         description: str = "",
-        dependencies: Optional[List[str]] = None,
+        dependencies: List[str] | None = None,
     ):
         """装饰器：注册一个因子计算函数。"""
+
         def decorator(func: Callable):
             if name in self._factors:
                 logger.warning(f"因子 {name} 已存在，将被覆盖")
             self._factors[name] = func
             self._metas[name] = FactorMeta(name, category, description, dependencies or [])
             return func
+
         return decorator
 
-    def list_factors(self, category: Optional[str] = None) -> List[FactorMeta]:
+    def list_factors(self, category: str | None = None) -> List[FactorMeta]:
         if category is None:
             return list(self._metas.values())
         return [m for m in self._metas.values() if m.category == category]
@@ -95,7 +99,7 @@ class FactorRegistry:
     def compute(
         self,
         df: pd.DataFrame,
-        factor_names: Optional[List[str]] = None,
+        factor_names: List[str] | None = None,
     ) -> pd.DataFrame:
         """按依赖拓扑排序计算因子，返回包含原始列 + 因子列的 DataFrame。
 
@@ -134,6 +138,7 @@ class FactorRegistry:
 # ---------------------------------------------------------------------------
 # 向量化中性化（性能优化）
 # ---------------------------------------------------------------------------
+
 
 class Neutralizer:
     """行业 + 市值中性化，向量化实现。
@@ -192,7 +197,7 @@ class Neutralizer:
             neut_col = f"{col}_neut"
             result[neut_col] = np.nan
             y_all = result[col].values
-            for dt, idx in groups.items():
+            for _dt, idx in groups.items():
                 pos = result.index.get_indexer(idx)
                 y = y_all[pos]
                 X = X_all[pos]
@@ -211,6 +216,7 @@ class Neutralizer:
 # ---------------------------------------------------------------------------
 # 内置因子库（借鉴 Qlib Alpha158 分类）
 # ---------------------------------------------------------------------------
+
 
 def build_default_registry() -> FactorRegistry:
     """构建默认因子注册表，包含动量/反转/波动/量价四类因子。

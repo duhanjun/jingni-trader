@@ -10,22 +10,22 @@
 
 验证 SKILL.md 第 109-123 行约定的归档目录结构契约。
 """
+
 from __future__ import annotations
 
 import os
-import sys
 import glob as _glob
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本目录用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
+# 本文件所有用例真实调用 MasterEngine.run_pipeline，触发原生扩展跨进程加载；
+# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存）。
 pytestmark = [
     pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
 ]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _run_pipeline_helper(work_dir, enable_alphalens=False, target_stages=None):
@@ -34,7 +34,7 @@ def _run_pipeline_helper(work_dir, enable_alphalens=False, target_stages=None):
     参数
     ----
     work_dir:          QUANT_WORK_DIR 路径（外部已设置环境变量）
-    enable_alphalens:  是否启用 QUANT_ALPHALENS_REPORT=1
+    enable_alphalens:  是否启用 alphalens 归档（True=显式设 1；False=显式设 0；均不依赖默认值）
     target_stages:     自定义目标阶段；默认走完整回测链路
     """
     import numpy as np
@@ -52,12 +52,19 @@ def _run_pipeline_helper(work_dir, enable_alphalens=False, target_stages=None):
         highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n)))
         lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n)))
         vol = rng.randint(1_000_000, 10_000_000, n)
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": opens.round(2), "high": highs.round(2),
-            "low": lows.round(2), "close": closes.round(2),
-            "volume": vol,
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": opens.round(2),
+                    "high": highs.round(2),
+                    "low": lows.round(2),
+                    "close": closes.round(2),
+                    "volume": vol,
+                }
+            )
+        )
     external_data = pd.concat(frames, ignore_index=True)
 
     # 必须在 import engine 之前设置环境变量，否则子 skill 加载时已固化
@@ -70,11 +77,16 @@ def _run_pipeline_helper(work_dir, enable_alphalens=False, target_stages=None):
         # 导致 alphalens_report_dir 无法生成。
         os.environ["QUANT_FORCE_REFRESH"] = "1"
     else:
-        os.environ.pop("QUANT_ALPHALENS_REPORT", None)
+        # 2026-10-14 默认开启语义迁移：QUANT_ALPHALENS_REPORT 未设置 = 启用
+        # （Damon 2026-10-14 裁定）。本分支语义是「关闭态归档」，必须显式
+        # 设 0，不能用 pop/delenv——pop 后默认开，会真跑 alphalens 并生成
+        # 归档目录，令 test_alphalens_report_not_archived_when_disabled 翻红。
+        os.environ["QUANT_ALPHALENS_REPORT"] = "0"
         # 注意：不主动删除 QUANT_FORCE_REFRESH，由调用方控制（T1-12 集成测试
         # 需要强制刷新以验证 YAML 配置生效）
 
     import engine
+
     intent = "获取近3年A股数据做一个反转因子选股回测并生成绩效报告"
     master = engine.MasterEngine()
     ctx = master.parse_intent(intent)
@@ -115,10 +127,8 @@ class TestArchiveStructure:
         for i, stage in enumerate(results["completed_stages"], 1):
             step_dir = os.path.join(archive_dir, f"step_{i}_{stage}")
             assert os.path.isdir(step_dir), f"步骤目录缺失: {step_dir}"
-            assert os.path.isfile(os.path.join(step_dir, "summary.md")), \
-                f"step summary.md 缺失: {step_dir}/summary.md"
-            assert os.path.isdir(os.path.join(step_dir, "artifacts")), \
-                f"artifacts/ 子目录缺失: {step_dir}/artifacts"
+            assert os.path.isfile(os.path.join(step_dir, "summary.md")), f"step summary.md 缺失: {step_dir}/summary.md"
+            assert os.path.isdir(os.path.join(step_dir, "artifacts")), f"artifacts/ 子目录缺失: {step_dir}/artifacts"
 
     def test_pipeline_summary_contains_stages(self, tmp_path, monkeypatch):
         """pipeline_summary.md 应包含完成/失败的阶段列表"""
@@ -130,7 +140,7 @@ class TestArchiveStructure:
 
         results = self._run_pipeline(str(work_dir))
         archive_dir = results["archive_dir"]
-        with open(os.path.join(archive_dir, "pipeline_summary.md"), "r", encoding="utf-8") as f:
+        with open(os.path.join(archive_dir, "pipeline_summary.md"), encoding="utf-8") as f:
             content = f.read()
 
         # 至少应包含任务ID 与用户意图
@@ -164,9 +174,7 @@ class TestArchiveStructure:
             enable_alphalens=True,
             target_stages=["DATA", "FACTOR", "REPORT"],
         )
-        assert results["success"] is True, (
-            f"分析路径未成功: errors={results.get('errors')}"
-        )
+        assert results["success"] is True, f"分析路径未成功: errors={results.get('errors')}"
 
         archive_dir = results["archive_dir"]
         task_id = results["context"]["task_id"]
@@ -178,27 +186,28 @@ class TestArchiveStructure:
         print(f"[DIAG] archive_dir={archive_dir}")
         print(f"[DIAG] alphalens_report_dir in meta={alpha_dir_in_meta!r}")
         print(f"[DIAG] FACTOR metadata keys={list(factor_meta.keys())}")
-        print(f"[DIAG] os.path.isdir(alpha_dir_in_meta)={os.path.isdir(alpha_dir_in_meta) if alpha_dir_in_meta != '<MISSING>' else 'N/A'}")
+        print(
+            f"[DIAG] os.path.isdir(alpha_dir_in_meta)={os.path.isdir(alpha_dir_in_meta) if alpha_dir_in_meta != '<MISSING>' else 'N/A'}"
+        )
         print(f"[DIAG] QUANT_ALPHALENS_REPORT={os.environ.get('QUANT_ALPHALENS_REPORT', '<unset>')!r}")
         print(f"[DIAG] QUANT_WORK_DIR={os.environ.get('QUANT_WORK_DIR', '<unset>')!r}")
         # 检查 skills.factor-engine.engine 模块是否包含 _maybe_generate_alphalens_reports
         import sys as _sys
+
         _fe_mod = _sys.modules.get("skills.factor-engine.engine")
         if _fe_mod is not None:
             _has_alpha_fn = hasattr(_fe_mod, "_maybe_generate_alphalens_reports")
             print(f"[DIAG] skills.factor-engine.engine loaded=True, has_fn={_has_alpha_fn}")
             # 检查 run 函数源码是否包含 alphalens
             import inspect as _insp
+
             _src = _insp.getsource(_fe_mod.run)
             print(f"[DIAG] run() source contains 'alphalens': {'alphalens' in _src}")
         else:
-            print(f"[DIAG] skills.factor-engine.engine not in sys.modules")
+            print("[DIAG] skills.factor-engine.engine not in sys.modules")
 
         # 1) 定位 FACTOR 步骤归档目录
-        factor_step_dirs = [
-            d for d in os.listdir(archive_dir)
-            if d.startswith("step_") and "FACTOR" in d
-        ]
+        factor_step_dirs = [d for d in os.listdir(archive_dir) if d.startswith("step_") and "FACTOR" in d]
         assert factor_step_dirs, "FACTOR 步骤归档目录不存在"
         factor_artifacts_dir = os.path.join(archive_dir, factor_step_dirs[0], "artifacts")
         assert os.path.isdir(factor_artifacts_dir)
@@ -206,30 +215,31 @@ class TestArchiveStructure:
         # 2) task_id 命名的子目录应存在（save_artifact_copy 对目录走 copytree）
         alphalens_subdir = os.path.join(factor_artifacts_dir, task_id)
         assert os.path.isdir(alphalens_subdir), (
-            f"Alphalens 报告归档子目录缺失: {alphalens_subdir}，"
-            f"现有内容: {os.listdir(factor_artifacts_dir)}"
+            f"Alphalens 报告归档子目录缺失: {alphalens_subdir}，现有内容: {os.listdir(factor_artifacts_dir)}"
         )
 
         # 3) 至少存在一份 *_metrics.json（alphalens 可用或方案C降级都满足）
         metrics_files = sorted(_glob.glob(os.path.join(alphalens_subdir, "*_metrics.json")))
-        assert metrics_files, (
-            f"Alphalens 报告目录中未找到 *_metrics.json: {alphalens_subdir}"
-        )
+        assert metrics_files, f"Alphalens 报告目录中未找到 *_metrics.json: {alphalens_subdir}"
 
         # 4) 至少存在一份 *_report.html
         html_files = sorted(_glob.glob(os.path.join(alphalens_subdir, "*_report.html")))
-        assert html_files, (
-            f"Alphalens 报告目录中未找到 *_report.html: {alphalens_subdir}"
-        )
+        assert html_files, f"Alphalens 报告目录中未找到 *_report.html: {alphalens_subdir}"
 
         # 5) 验证 metrics.json 内容字段（8 个必填字段）
         import json
-        with open(metrics_files[0], "r", encoding="utf-8") as f:
+
+        with open(metrics_files[0], encoding="utf-8") as f:
             metrics = json.load(f)
         required_fields = {
-            "factor", "top_quantile_return", "bottom_quantile_return",
-            "long_short_return", "long_short_sharpe",
-            "ic_mean", "ic_ir", "avg_turnover_top_quantile",
+            "factor",
+            "top_quantile_return",
+            "bottom_quantile_return",
+            "long_short_return",
+            "long_short_sharpe",
+            "ic_mean",
+            "ic_ir",
+            "avg_turnover_top_quantile",
             "suggested_verdict",
         }
         missing = required_fields - set(metrics.keys())
@@ -237,10 +247,8 @@ class TestArchiveStructure:
 
         # 6) FACTOR 步骤的 summary.md 应记录 alphalens_report_dir 元数据
         #    (archive.write_step_summary 会把 metadata 字段写入步骤小结)
-        factor_summary_path = os.path.join(
-            archive_dir, factor_step_dirs[0], "summary.md"
-        )
-        with open(factor_summary_path, "r", encoding="utf-8") as f:
+        factor_summary_path = os.path.join(archive_dir, factor_step_dirs[0], "summary.md")
+        with open(factor_summary_path, encoding="utf-8") as f:
             factor_summary_content = f.read()
         assert "alphalens_report_dir" in factor_summary_content, (
             "FACTOR 步骤 summary.md 未记录 alphalens_report_dir 元数据"
@@ -270,24 +278,17 @@ class TestArchiveStructure:
 
         # 1) REPORT 阶段产物直接生成在归档 step 目录（不再写 workspace/reports/）
         archive_dir = results["archive_dir"]
-        report_step_dirs = [
-            d for d in os.listdir(archive_dir)
-            if d.startswith("step_") and "REPORT" in d
-        ]
+        report_step_dirs = [d for d in os.listdir(archive_dir) if d.startswith("step_") and "REPORT" in d]
         assert report_step_dirs, "REPORT 步骤归档目录不存在"
         report_artifacts_dir = os.path.join(archive_dir, report_step_dirs[0], "artifacts")
         factor_summary_html = os.path.join(report_artifacts_dir, "factor_analysis_report.html")
-        assert os.path.isfile(factor_summary_html), (
-            f"因子分析汇总报告未直接生成在归档目录: {factor_summary_html}"
-        )
+        assert os.path.isfile(factor_summary_html), f"因子分析汇总报告未直接生成在归档目录: {factor_summary_html}"
 
         # 2) 验证 HTML 内容包含因子名与结论
-        with open(factor_summary_html, "r", encoding="utf-8") as f:
+        with open(factor_summary_html, encoding="utf-8") as f:
             html_content = f.read()
         # 至少包含 ACCEPT 或 REVIEW 标记（来自 metrics.suggested_verdict）
-        assert ("ACCEPT" in html_content or "REVIEW" in html_content), (
-            "汇总报告未包含 ACCEPT/REVIEW 结论标记"
-        )
+        assert "ACCEPT" in html_content or "REVIEW" in html_content, "汇总报告未包含 ACCEPT/REVIEW 结论标记"
         # 包含因子卡片容器
         assert "factor-card" in html_content, "汇总报告缺少因子卡片结构"
 
@@ -298,16 +299,18 @@ class TestArchiveStructure:
         )
 
     def test_alphalens_report_not_archived_when_disabled(self, tmp_path, monkeypatch):
-        """QUANT_ALPHALENS_REPORT 未启用时，FACTOR 归档不应包含 alphalens 报告目录。
+        """QUANT_ALPHALENS_REPORT 显式设 0（关闭态）时，FACTOR 归档不应包含 alphalens 报告目录。
 
-        验证默认关闭行为：FACTOR artifacts 下不应有以 task_id 命名且含 *_metrics.json 的子目录。
+        验证关闭行为（2026-10-14 起默认开启，delenv=开启，故本用例显式设 0）：
+        FACTOR artifacts 下不应有以 task_id 命名且含 *_metrics.json 的子目录。
         """
         work_dir = tmp_path / "workspace_disabled"
         work_dir.mkdir()
         monkeypatch.setenv("QUANT_WORK_DIR", str(work_dir))
         monkeypatch.setenv("ALLOW_SYNTHETIC_FALLBACK", "true")
         monkeypatch.setenv("DATA_BACKENDS", "websearch")
-        monkeypatch.delenv("QUANT_ALPHALENS_REPORT", raising=False)
+        # 2026-10-14 默认开启语义迁移：关闭态必须显式设 0（delenv=默认开启）
+        monkeypatch.setenv("QUANT_ALPHALENS_REPORT", "0")
 
         results = self._run_pipeline(
             str(work_dir),
@@ -317,24 +320,16 @@ class TestArchiveStructure:
         assert results["success"] is True
 
         archive_dir = results["archive_dir"]
-        factor_step_dirs = [
-            d for d in os.listdir(archive_dir)
-            if d.startswith("step_") and "FACTOR" in d
-        ]
+        factor_step_dirs = [d for d in os.listdir(archive_dir) if d.startswith("step_") and "FACTOR" in d]
         assert factor_step_dirs
         factor_artifacts_dir = os.path.join(archive_dir, factor_step_dirs[0], "artifacts")
 
         # FACTOR artifacts 下不应有 *_metrics.json
         metrics_in_archive = _glob.glob(os.path.join(factor_artifacts_dir, "**", "*_metrics.json"), recursive=True)
-        assert not metrics_in_archive, (
-            f"默认关闭时不应归档 alphalens metrics.json，但找到: {metrics_in_archive}"
-        )
+        assert not metrics_in_archive, f"默认关闭时不应归档 alphalens metrics.json，但找到: {metrics_in_archive}"
 
         # 归档 REPORT artifacts 中不应生成 factor_analysis_report.html
-        report_step_dirs = [
-            d for d in os.listdir(archive_dir)
-            if d.startswith("step_") and "REPORT" in d
-        ]
+        report_step_dirs = [d for d in os.listdir(archive_dir) if d.startswith("step_") and "REPORT" in d]
         factor_summary_in_archive = None
         if report_step_dirs:
             factor_summary_in_archive = os.path.join(
@@ -365,8 +360,13 @@ class TestProcessorPipelineIntegration:
     """
 
     _MANIFEST_REQUIRED_FIELDS = {
-        "run_id", "start_time", "pipeline_config",
-        "input_data_hash", "steps", "output_artifacts", "env",
+        "run_id",
+        "start_time",
+        "pipeline_config",
+        "input_data_hash",
+        "steps",
+        "output_artifacts",
+        "env",
     }
 
     def _run_factor_only(self, work_dir, monkeypatch):
@@ -380,25 +380,22 @@ class TestProcessorPipelineIntegration:
         monkeypatch.setenv("DATA_BACKENDS", "websearch")
         # 强制刷新，跳过 factor-engine 缓存
         monkeypatch.setenv("QUANT_FORCE_REFRESH", "1")
-        # 关闭 alphalens 报告，避免干扰
-        monkeypatch.delenv("QUANT_ALPHALENS_REPORT", raising=False)
+        # 关闭 alphalens 报告，避免干扰（2026-10-14 默认开启语义迁移：须显式设 0）
+        monkeypatch.setenv("QUANT_ALPHALENS_REPORT", "0")
 
         results = _run_pipeline_helper(
             str(work_dir),
             enable_alphalens=False,
             target_stages=["DATA", "FACTOR"],
         )
-        assert results["success"] is True, (
-            f"DATA→FACTOR 未成功: errors={results.get('errors')}"
-        )
-        factor_engine_archive_dir = os.path.join(
-            str(work_dir), "archives", "factor_engine"
-        )
+        assert results["success"] is True, f"DATA→FACTOR 未成功: errors={results.get('errors')}"
+        factor_engine_archive_dir = os.path.join(str(work_dir), "archives", "factor_engine")
         return results, results["archive_dir"], factor_engine_archive_dir
 
     def _write_pipeline_yaml(self, work_dir: str, config: dict) -> str:
         """在 work_dir 下写入 pipeline.yaml，返回文件路径。"""
         import yaml as _yaml
+
         yaml_path = os.path.join(str(work_dir), "pipeline.yaml")
         with open(yaml_path, "w", encoding="utf-8") as f:
             _yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
@@ -407,19 +404,17 @@ class TestProcessorPipelineIntegration:
     def _find_latest_manifest(self, factor_engine_archive_dir: str):
         """在 factor_engine 归档目录下找最新的 run_*/manifest.json。"""
         import json
+
         if not os.path.isdir(factor_engine_archive_dir):
             return None, None
         run_dirs = sorted(
-            [d for d in os.listdir(factor_engine_archive_dir)
-             if d.startswith("run_")],
+            [d for d in os.listdir(factor_engine_archive_dir) if d.startswith("run_")],
             reverse=True,
         )
         for run_dir_name in run_dirs:
-            manifest_path = os.path.join(
-                factor_engine_archive_dir, run_dir_name, "manifest.json"
-            )
+            manifest_path = os.path.join(factor_engine_archive_dir, run_dir_name, "manifest.json")
             if os.path.isfile(manifest_path):
-                with open(manifest_path, "r", encoding="utf-8") as f:
+                with open(manifest_path, encoding="utf-8") as f:
                     return json.load(f), manifest_path
         return None, None
 
@@ -457,28 +452,38 @@ class TestProcessorPipelineIntegration:
         """4 种 YAML 配置组合之一：全开（Neutralize+Winsorize+Fillna+IC+Correlation+Fusion）。"""
         work_dir = tmp_path / "wp_full"
         work_dir.mkdir()
-        self._write_pipeline_yaml(work_dir, {
-            "pipeline": [
-                {"processor": "NeutralizeProcessor", "enabled": True,
-                 "params": {"neutralize_mcap": True, "neutralize_industry": True, "min_count": 30}},
-                {"processor": "WinsorizeProcessor", "enabled": True,
-                 "params": {"method": "mad", "threshold": 3.0}},
-                {"processor": "FillnaProcessor", "enabled": True,
-                 "params": {"method": "rank_pct", "fill_value": 0.5}},
-                {"processor": "ICAnalysisProcessor", "enabled": True,
-                 "params": {"ic_type": "normal", "min_count": 10}},
-                {"processor": "CorrelationFilterProcessor", "enabled": True,
-                 "params": {"max_correlation": 0.7}},
-                {"processor": "FusionProcessor", "enabled": True,
-                 "params": {"method": "ic_weighted"}},
-            ]
-        })
+        self._write_pipeline_yaml(
+            work_dir,
+            {
+                "pipeline": [
+                    {
+                        "processor": "NeutralizeProcessor",
+                        "enabled": True,
+                        "params": {"neutralize_mcap": True, "neutralize_industry": True, "min_count": 30},
+                    },
+                    {"processor": "WinsorizeProcessor", "enabled": True, "params": {"method": "mad", "threshold": 3.0}},
+                    {
+                        "processor": "FillnaProcessor",
+                        "enabled": True,
+                        "params": {"method": "rank_pct", "fill_value": 0.5},
+                    },
+                    {
+                        "processor": "ICAnalysisProcessor",
+                        "enabled": True,
+                        "params": {"ic_type": "normal", "min_count": 10},
+                    },
+                    {"processor": "CorrelationFilterProcessor", "enabled": True, "params": {"max_correlation": 0.7}},
+                    {"processor": "FusionProcessor", "enabled": True, "params": {"method": "ic_weighted"}},
+                ]
+            },
+        )
         results, _, fe_archive_dir = self._run_factor_only(work_dir, monkeypatch)
 
         # 校验 FACTOR 产物存在且含 alpha_score
         factor_path = results["context"]["artifacts"].get("FACTOR")
         assert factor_path and os.path.exists(factor_path)
         import pandas as _pd
+
         df = _pd.read_parquet(factor_path)
         assert "alpha_score" in df.columns
 
@@ -496,27 +501,32 @@ class TestProcessorPipelineIntegration:
         """4 种 YAML 配置组合之二：关 Winsorize（其余默认）。"""
         work_dir = tmp_path / "wp_no_winsor"
         work_dir.mkdir()
-        self._write_pipeline_yaml(work_dir, {
-            "pipeline": [
-                {"processor": "NeutralizeProcessor", "enabled": True,
-                 "params": {"neutralize_mcap": True, "neutralize_industry": True, "min_count": 30}},
-                {"processor": "WinsorizeProcessor", "enabled": False},
-                {"processor": "ICAnalysisProcessor", "enabled": True,
-                 "params": {"ic_type": "normal", "min_count": 10}},
-                {"processor": "CorrelationFilterProcessor", "enabled": True,
-                 "params": {"max_correlation": 0.7}},
-                {"processor": "FusionProcessor", "enabled": True,
-                 "params": {"method": "ic_weighted"}},
-            ]
-        })
+        self._write_pipeline_yaml(
+            work_dir,
+            {
+                "pipeline": [
+                    {
+                        "processor": "NeutralizeProcessor",
+                        "enabled": True,
+                        "params": {"neutralize_mcap": True, "neutralize_industry": True, "min_count": 30},
+                    },
+                    {"processor": "WinsorizeProcessor", "enabled": False},
+                    {
+                        "processor": "ICAnalysisProcessor",
+                        "enabled": True,
+                        "params": {"ic_type": "normal", "min_count": 10},
+                    },
+                    {"processor": "CorrelationFilterProcessor", "enabled": True, "params": {"max_correlation": 0.7}},
+                    {"processor": "FusionProcessor", "enabled": True, "params": {"method": "ic_weighted"}},
+                ]
+            },
+        )
         results, _, fe_archive_dir = self._run_factor_only(work_dir, monkeypatch)
         manifest, _ = self._find_latest_manifest(fe_archive_dir)
         assert manifest is not None
         executed = [s["processor"] for s in manifest["steps"]]
         # Winsorize 应被跳过（不在 executed 中）
-        assert "WinsorizeProcessor" not in executed, (
-            f"WinsorizeProcessor 应被禁用，但出现在 steps: {executed}"
-        )
+        assert "WinsorizeProcessor" not in executed, f"WinsorizeProcessor 应被禁用，但出现在 steps: {executed}"
         # pipeline_config 中应仍包含 Winsorize（描述链含所有声明项）
         declared = [p["processor"] for p in manifest["pipeline_config"]]
         # 注意：loader.parse_yaml_to_processors 会过滤 enabled=False 的项，
@@ -529,26 +539,27 @@ class TestProcessorPipelineIntegration:
         """4 种 YAML 配置组合之三：关 Neutralize（其余默认）。"""
         work_dir = tmp_path / "wp_no_neutral"
         work_dir.mkdir()
-        self._write_pipeline_yaml(work_dir, {
-            "pipeline": [
-                {"processor": "NeutralizeProcessor", "enabled": False},
-                {"processor": "WinsorizeProcessor", "enabled": True,
-                 "params": {"method": "mad", "threshold": 3.0}},
-                {"processor": "ICAnalysisProcessor", "enabled": True,
-                 "params": {"ic_type": "normal", "min_count": 10}},
-                {"processor": "CorrelationFilterProcessor", "enabled": True,
-                 "params": {"max_correlation": 0.7}},
-                {"processor": "FusionProcessor", "enabled": True,
-                 "params": {"method": "ic_weighted"}},
-            ]
-        })
+        self._write_pipeline_yaml(
+            work_dir,
+            {
+                "pipeline": [
+                    {"processor": "NeutralizeProcessor", "enabled": False},
+                    {"processor": "WinsorizeProcessor", "enabled": True, "params": {"method": "mad", "threshold": 3.0}},
+                    {
+                        "processor": "ICAnalysisProcessor",
+                        "enabled": True,
+                        "params": {"ic_type": "normal", "min_count": 10},
+                    },
+                    {"processor": "CorrelationFilterProcessor", "enabled": True, "params": {"max_correlation": 0.7}},
+                    {"processor": "FusionProcessor", "enabled": True, "params": {"method": "ic_weighted"}},
+                ]
+            },
+        )
         results, _, fe_archive_dir = self._run_factor_only(work_dir, monkeypatch)
         manifest, _ = self._find_latest_manifest(fe_archive_dir)
         assert manifest is not None
         executed = [s["processor"] for s in manifest["steps"]]
-        assert "NeutralizeProcessor" not in executed, (
-            f"NeutralizeProcessor 应被禁用，但出现在 steps: {executed}"
-        )
+        assert "NeutralizeProcessor" not in executed, f"NeutralizeProcessor 应被禁用，但出现在 steps: {executed}"
 
     # ── 测试 5：YAML 仅 IC+Fusion 跑通 ────────────────────────────
 
@@ -556,14 +567,19 @@ class TestProcessorPipelineIntegration:
         """4 种 YAML 配置组合之四：仅 IC + Fusion（最简链路）。"""
         work_dir = tmp_path / "wp_ic_fusion"
         work_dir.mkdir()
-        self._write_pipeline_yaml(work_dir, {
-            "pipeline": [
-                {"processor": "ICAnalysisProcessor", "enabled": True,
-                 "params": {"ic_type": "normal", "min_count": 10}},
-                {"processor": "FusionProcessor", "enabled": True,
-                 "params": {"method": "equal_weighted"}},
-            ]
-        })
+        self._write_pipeline_yaml(
+            work_dir,
+            {
+                "pipeline": [
+                    {
+                        "processor": "ICAnalysisProcessor",
+                        "enabled": True,
+                        "params": {"ic_type": "normal", "min_count": 10},
+                    },
+                    {"processor": "FusionProcessor", "enabled": True, "params": {"method": "equal_weighted"}},
+                ]
+            },
+        )
         results, _, fe_archive_dir = self._run_factor_only(work_dir, monkeypatch)
         manifest, _ = self._find_latest_manifest(fe_archive_dir)
         assert manifest is not None
@@ -592,15 +608,13 @@ class TestProcessorPipelineIntegration:
         work_dir_1.mkdir()
         results_1, _, _ = self._run_factor_only(work_dir_1, monkeypatch)
         factor_path_1 = results_1["context"]["artifacts"].get("FACTOR")
-        assert factor_path_1 and os.path.exists(factor_path_1), (
-            f"FACTOR 产物缺失: {factor_path_1}"
-        )
+        assert factor_path_1 and os.path.exists(factor_path_1), f"FACTOR 产物缺失: {factor_path_1}"
         # ic_report.json 与 factor_data.parquet 同目录（均在固化的 FACTOR_DIR 下）
         ic_report_path = os.path.join(os.path.dirname(factor_path_1), "ic_report.json")
         assert os.path.isfile(ic_report_path), f"ic_report.json 未生成: {ic_report_path}"
 
         # 立即读取第一次结果（避免第二次运行覆盖）
-        with open(ic_report_path, "r", encoding="utf-8") as f:
+        with open(ic_report_path, encoding="utf-8") as f:
             ic_1 = _json.load(f)
 
         # 第二次运行（新 work_dir，相同数据；ic_report.json 会被覆盖）
@@ -611,17 +625,13 @@ class TestProcessorPipelineIntegration:
         assert factor_path_2 and os.path.exists(factor_path_2)
         # 第二次 ic_report.json 应与 factor_path_2 同目录
         ic_report_path_2 = os.path.join(os.path.dirname(factor_path_2), "ic_report.json")
-        assert os.path.isfile(ic_report_path_2), (
-            f"第二次 ic_report.json 未生成: {ic_report_path_2}"
-        )
+        assert os.path.isfile(ic_report_path_2), f"第二次 ic_report.json 未生成: {ic_report_path_2}"
 
-        with open(ic_report_path_2, "r", encoding="utf-8") as f:
+        with open(ic_report_path_2, encoding="utf-8") as f:
             ic_2 = _json.load(f)
 
         # 结构应一致（相同的 forward_period 键）
-        assert set(ic_1.keys()) == set(ic_2.keys()), (
-            f"两次 IC 报告结构不一致: {set(ic_1.keys())} vs {set(ic_2.keys())}"
-        )
+        assert set(ic_1.keys()) == set(ic_2.keys()), f"两次 IC 报告结构不一致: {set(ic_1.keys())} vs {set(ic_2.keys())}"
 
         # 逐 forward_period 比较每个因子的 ic_mean
         for period in ic_1:

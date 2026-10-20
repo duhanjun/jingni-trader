@@ -1,63 +1,73 @@
 ---
 name: strategy-model-engine
-version: 1.0.0
-description: A股策略开发与模型训练引擎。支持截面多因子选股模型（LightGBM/CatBoost/逻辑回归/随机森林）、超参数优化（Optuna）以及实验管理（MLflow）。内置过拟合防范机制（分组时序交叉验证 Purged Group Time Series Split）与策略模板库。支持 alpha 表达式引擎和动态权重分配。
-author: quant-team
+description: A股策略开发与模型训练引擎。支持截面多因子选股模型（LightGBM/CatBoost/逻辑回归/随机森林）、超参数优化（Optuna）以及实验管理（MLflow）。内置过拟合防范机制（分组时序交叉验证 Purged Group Time Series Split）与策略模板库。支持 alpha 表达式引擎和动态权重分配。触发关键词：策略构建、模型训练、评估。
 license: MIT
-tags:
-  - quant-trading
-  - A股
-  - model-engine
-  - 机器学习
-  - LightGBM
-  - 策略开发
-dependencies:
-  - lightgbm>=4.0.0
-  - catboost>=1.2.0
-  - scikit-learn>=1.3.0
-  - optuna>=3.0.0
-  - mlflow>=2.0.0
-  - pandas>=2.0.0
-  - numpy>=1.24.0
-environment_variables:
-  - name: MODEL_TYPE
-    description: 模型类型（lightgbm / catboost / logistic_regression / random_forest）
-    required: false
-    default: "lightgbm"
-  - name: QUANT_WORK_DIR
-    description: 工作目录根路径
-    required: false
-    default: "./workspace"
-  - name: LABEL_TYPE
-    description: 标签类型（regression / classification）
-    required: false
-    default: "regression"
-  - name: OPTUNA_TRIALS
-    description: Optuna 超参搜索次数
-    required: false
-    default: "100"
-  - name: OPTUNA_TIMEOUT
-    description: Optuna 超时时间（秒）
-    required: false
-    default: "3600"
-  - name: MLFLOW_TRACKING_URI
-    description: MLflow 跟踪服务 URI
-    required: false
-  - name: MLFLOW_EXPERIMENT_NAME
-    description: MLflow 实验名
-    required: false
-    default: "jingnitrader"
-language: python
-python_version: "3.9+"
-entry_point: engine.py
-model_types:
-  - lightgbm
-  - catboost
-  - logistic_regression
-  - random_forest
-trigger_keywords:
-  - 模型训练
-  - 策略开发
+metadata:
+  standard: anthropic-claude-skill
+  jingni:
+    version: "1.0.0"
+    category: 技术
+    author: quant-team
+    created: "2026-08-17"
+    tags:
+      - quant-trading
+      - A股
+      - model-engine
+      - 机器学习
+      - LightGBM
+      - 策略开发
+    maturity: stable
+    pip_dependencies:
+      - lightgbm>=4.0.0
+      - catboost>=1.2.0
+      - xgboost>=1.7.0
+      - scikit-learn>=1.3.0
+      - optuna>=3.0.0
+      - mlflow>=2.0.0
+      - pandas>=2.0.0
+      - numpy>=1.24.0
+    runtime:
+      language: python
+      python_version: "3.9+"
+      entry_point: engine.py
+      model_types:
+        - lightgbm
+        - catboost
+        - xgboost
+        - mlp
+        - logistic_regression
+        - random_forest
+      environment_variables:
+        - name: MODEL_TYPE
+          description: 模型类型（lightgbm / catboost / xgboost / mlp / logistic_regression / random_forest）
+          required: false
+          default: "lightgbm"
+        - name: QUANT_WORK_DIR
+          description: 工作目录根路径
+          required: false
+          default: "./workspace"
+        - name: LABEL_TYPE
+          description: 标签类型（regression / classification）
+          required: false
+          default: "regression"
+        - name: OPTUNA_TRIALS
+          description: Optuna 超参搜索次数
+          required: false
+          default: "100"
+        - name: OPTUNA_TIMEOUT
+          description: Optuna 超时时间（秒）
+          required: false
+          default: "3600"
+        - name: MLFLOW_TRACKING_URI
+          description: MLflow 跟踪服务 URI
+          required: false
+        - name: MLFLOW_EXPERIMENT_NAME
+          description: MLflow 实验名
+          required: false
+          default: "jingnitrader"
+      trigger_keywords:
+        - 模型训练
+        - 策略开发
   - 截面选股
   - 择时
   - 机器学习
@@ -72,7 +82,7 @@ trigger_keywords:
 
 strategy-model-engine 是 A 股量化投研的**策略开发与模型训练引擎**，提供：
 
-1. **多模型支持**：LightGBM、CatBoost、逻辑回归、随机森林
+1. **多模型支持**：LightGBM、CatBoost、XGBoost、MLP 神经网络、逻辑回归、随机森林
 2. **超参数优化**：Optuna 自动调参（支持搜索次数和超时限制）
 3. **实验追踪**：MLflow 模型版本管理
 4. **防过拟合**：分组时序交叉验证（Purged Group Time Series Split），含清洗期（purge gap）
@@ -92,6 +102,8 @@ strategy-model-engine 是 A 股量化投研的**策略开发与模型训练引�
 |------|---------|------|
 | lightgbm | 截面多因子选股 | 默认模型，速度快、效果好 |
 | catboost | 含类别特征的截面选股 | 自动处理类别特征 |
+| xgboost | 截面多因子选股 | 经典梯度提升树，与 LightGBM 同代可选；未安装时自动降级 random_forest |
+| mlp | 非线性截面模式 | sklearn 多层感知机，零额外依赖，早停防过拟合 |
 | logistic_regression | 涨跌二分类预测 | 简单可解释 |
 | random_forest | 非线性特征交互 | 防过拟合能力较强 |
 

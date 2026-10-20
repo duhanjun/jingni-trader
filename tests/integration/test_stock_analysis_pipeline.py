@@ -10,17 +10,18 @@
 - 使用临时 QUANT_WORK_DIR，避免污染真实归档目录
 - 开启 ALLOW_SYNTHETIC_FALLBACK=true，保证无外部依赖时仍能跑完管道
 """
+
 from __future__ import annotations
 
 import os
 
 import pytest
 
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本文件用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
+# 本文件所有用例真实调用 MasterEngine.run_pipeline，触发原生扩展跨进程加载；
+# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存）。
 pytestmark = [
     pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
 ]
 
 
@@ -31,6 +32,7 @@ def _build_synthetic_external_data():
     保证可复现且无任何外部数据源依赖。
     """
     from synthetic_data import make_synthetic_daily
+
     return make_synthetic_daily(
         codes=["000001.SZ", "600000.SH"],
         start="2024-01-01",
@@ -86,9 +88,7 @@ class TestStockAnalysisPipeline:
 
         # 分析意图应设置 report_template
         metadata = results.get("context", {}).get("metadata") or {}
-        assert "report_template" in metadata, (
-            "分析意图应设置 ctx.metadata['report_template']"
-        )
+        assert "report_template" in metadata, "分析意图应设置 ctx.metadata['report_template']"
 
     @pytest.mark.integration
     @pytest.mark.skill_master
@@ -101,30 +101,27 @@ class TestStockAnalysisPipeline:
 
         # REPORT 阶段必须出现在已完成列表中
         completed = results.get("completed_stages", [])
-        assert "REPORT" in completed, (
-            f"REPORT 阶段未完成: completed={completed}, "
-            f"failed={results.get('failed_stages')}"
-        )
+        assert "REPORT" in completed, f"REPORT 阶段未完成: completed={completed}, failed={results.get('failed_stages')}"
 
         # report.html 产物文件必须在磁盘上存在
         import engine
+
         ctx = results.get("context", {})
         artifacts = ctx.get("artifacts") or {}
         report_artifact = artifacts.get("REPORT") or os.path.join(
             engine.REPORT_DIR, engine.EXPECTED_ARTIFACTS["REPORT"]
         )
-        assert report_artifact and os.path.exists(report_artifact), (
-            f"REPORT 产物缺失: resolved={report_artifact}"
-        )
+        assert report_artifact and os.path.exists(report_artifact), f"REPORT 产物缺失: resolved={report_artifact}"
 
     @pytest.mark.integration
     @pytest.mark.skill_master
     @pytest.mark.slow
     def test_quant_intent_goes_through_full_quant_pipeline(self, tmp_path, monkeypatch):
         """量化意图仍走全量量化管道（DATA → FACTOR → MODEL → BACKTEST → REPORT）"""
-        work_dir = self._setup_env(monkeypatch, tmp_path)
+        self._setup_env(monkeypatch, tmp_path)
 
         import engine
+
         intent = "获取近3年A股数据做一个反转因子选股回测并生成绩效报告"
         master = engine.MasterEngine()
         ctx = master.parse_intent(intent)
@@ -142,26 +139,18 @@ class TestStockAnalysisPipeline:
 
         # 新单一工作流模型：strategy_required=True 触发完整量化管线
         metadata = results.get("context", {}).get("metadata") or {}
-        assert metadata.get("strategy_required") is True, (
-            "量化意图应设置 strategy_required=True"
-        )
+        assert metadata.get("strategy_required") is True, "量化意图应设置 strategy_required=True"
 
         # report_template 是正交维度，两条路径都会设置；
         # 策略路径下 REPORT 阶段靠 BACKTEST 产物存在性自动走绩效报告路径
         # （reports-engine/engine.py:run() 已统一路由），所以 report_template
         # 字段存在不影响策略路径的绩效报告输出。
-        assert "report_template" in metadata, (
-            "report_template 应在两条路径下都被设置（正交维度）"
-        )
+        assert "report_template" in metadata, "report_template 应在两条路径下都被设置（正交维度）"
 
         # 量化路径应包含 MODEL/BACKTEST 阶段
         target_stages = results.get("context", {}).get("target_stages") or []
-        assert "MODEL" in target_stages, (
-            f"量化路径应包含 MODEL 阶段: {target_stages}"
-        )
-        assert "BACKTEST" in target_stages, (
-            f"量化路径应包含 BACKTEST 阶段: {target_stages}"
-        )
+        assert "MODEL" in target_stages, f"量化路径应包含 MODEL 阶段: {target_stages}"
+        assert "BACKTEST" in target_stages, f"量化路径应包含 BACKTEST 阶段: {target_stages}"
 
 
 if __name__ == "__main__":

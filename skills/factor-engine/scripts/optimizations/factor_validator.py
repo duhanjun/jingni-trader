@@ -20,8 +20,8 @@ The bootstrap is intentionally cheap (1,000 resamples of dates, not
 stocks) and uses 5-day block bootstrap to account for serial
 correlation.
 """
+
 from dataclasses import dataclass, asdict
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -67,8 +67,7 @@ def validate_factor(
     ic = ic_series_pearson(factor, forward_ret, dates, min_obs=10)
     summary = ic_summary(ic)
 
-    p = _bootstrap_pvalue(ic, n_bootstrap=n_bootstrap,
-                          block_size=block_size, seed=seed)
+    p = _bootstrap_pvalue(ic, n_bootstrap=n_bootstrap, block_size=block_size, seed=seed)
 
     decision = _decide(summary["ic_ir"], p)
 
@@ -80,6 +79,17 @@ def validate_factor(
         bootstrap_p=p,
         n_obs=int(len(ic)),
     )
+
+
+def bootstrap_pvalue(ic: pd.Series, n_bootstrap: int = 1000, block_size: int = 5, seed: int = 42) -> float:
+    """公开封装：对 IC 序列均值做 circular block bootstrap 双侧显著性检验。
+
+    因子分析三期接线（2026-10-14）：``_bootstrap_pvalue`` 此前仅有模块内
+    ``validate_factor`` 一个调用点，生产 IC 报告链路（processors/ic_analysis.py
+    → ic_report.json）零接线。本公开别名供报告写侧引用，语义与私有实现完全一致：
+    n < 20 或 IC 恒定时返回 1.0（无法拒绝零假设），否则返回双侧 p-value。
+    """
+    return _bootstrap_pvalue(ic, n_bootstrap=n_bootstrap, block_size=block_size, seed=seed)
 
 
 # ---------------------------------------------------------------------------
@@ -135,17 +145,16 @@ def _bootstrap_pvalue(ic: pd.Series, n_bootstrap: int, block_size: int, seed: in
     return count / n_bootstrap
 
 
-def _circular_block_sample(values: np.ndarray, block: int, n: int,
-                           rng: np.random.Generator, starts: int) -> np.ndarray:
+def _circular_block_sample(values: np.ndarray, block: int, n: int, rng: np.random.Generator, starts: int) -> np.ndarray:
     """Sample ``n`` observations from ``values`` using circular block bootstrap."""
     out = np.empty(n, dtype=values.dtype)
     i = 0
-    circular = np.concatenate([values, values[:block - 1]])
+    circular = np.concatenate([values, values[: block - 1]])
     while i < n:
         s = rng.integers(0, starts)
-        chunk = circular[s:s + block]
+        chunk = circular[s : s + block]
         take = min(block, n - i)
-        out[i:i + take] = chunk[:take]
+        out[i : i + take] = chunk[:take]
         i += take
     return out
 

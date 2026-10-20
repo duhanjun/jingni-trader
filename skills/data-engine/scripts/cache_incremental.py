@@ -24,9 +24,9 @@ logger = logging.getLogger("data-engine.cache_incremental")
 # ── 序列类数据（支持增量补充）────────────────────────────
 # 多期序列，含可排序的时间/报告期维度，且适配器支持 start_date 边界查询。
 SERIES_TYPES: set = {
-    "daily",          # 日线行情（date 维度）
-    "market_kline",   # K 线（date 维度）
-    "financial",      # 财务指标（report_date 维度）
+    "daily",  # 日线行情（date 维度）
+    "market_kline",  # K 线（date 维度）
+    "financial",  # 财务指标（report_date 维度）
     "financial_report",  # 三大报表（report_date 维度）
 }
 
@@ -44,6 +44,9 @@ SNAPSHOT_TYPES: set = {
     "basic_stock_info",
     "basic_trade_calendar",
     "basic_adjust_factor",
+    # REQ-CITONG-RESUME（2026-09-02）：涨停池是按**交易日**取的单日全市场快照，
+    # 同一 trade_date 重复取只会覆盖而非追加，无增量可补 → 归快照类。
+    "market_limit_up_pool",
 }
 
 # 时间/期维度列名（用于截止日计算与去重合并）
@@ -170,7 +173,7 @@ def plan_incremental(
         return None  # 已覆盖请求区间，无需补充
 
     # 增量起始日 = 缓存截止日 + 1 自然日（交易日历由上游适配器自行裁剪）
-    next_day = (cached_end + pd.Timedelta(days=1))
+    next_day = cached_end + pd.Timedelta(days=1)
     return next_day.strftime("%Y-%m-%d")
 
 

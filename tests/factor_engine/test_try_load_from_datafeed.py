@@ -12,9 +12,9 @@
 
 不依赖真实惊泥因子库服务，全部通过 mock 模拟。
 """
+
 from __future__ import annotations
 
-import os
 from unittest import mock
 
 import pytest
@@ -24,10 +24,11 @@ import pytest
 # 共用辅助函数（与原 test_jingni_datafeed_integration.py 保持一致）
 # ============================================================================
 
-def _make_ctx(factor_source="jingni", stock_pool=None,
-              start="2024-01-01", end="2024-06-30"):
+
+def _make_ctx(factor_source="jingni", stock_pool=None, start="2024-01-01", end="2024-06-30"):
     """构造测试用 Context 对象"""
     from scripts.context import Context
+
     ctx = Context(
         task_id="test",
         stock_pool=stock_pool or [],
@@ -48,6 +49,7 @@ def _make_mock_query_result(rows):
 # ============================================================================
 # 测试用例
 # ============================================================================
+
 
 class TestTryLoadFactorFromDatafeed:
     """验证 factor-engine._try_load_factor_from_datafeed 的取数与 fallback。"""
@@ -164,9 +166,9 @@ class TestTryLoadFactorFromDatafeed:
         monkeypatch.setenv("JINGNI_URL", "https://jingni.example.com")
         monkeypatch.setenv("JINGNI_TOKEN", "gsa_test_token")
 
-        mock_result = _make_mock_query_result([
-            {"code": "000001.SZ", "date": "20240102", "factor_name": "f1", "factor_value": 0.1}
-        ])
+        mock_result = _make_mock_query_result(
+            [{"code": "000001.SZ", "date": "20240102", "factor_name": "f1", "factor_value": 0.1}]
+        )
 
         mock_client_instance = mock.MagicMock()
         mock_client_instance.query_sql.return_value = mock_result
@@ -187,9 +189,9 @@ class TestTryLoadFactorFromDatafeed:
         monkeypatch.setenv("JINGNI_URL", "https://jingni.example.com")
         monkeypatch.setenv("JINGNI_TOKEN", "gsa_test_token")
 
-        mock_result = _make_mock_query_result([
-            {"code": "000001.SZ", "date": "20240102", "factor_name": "f1", "factor_value": 0.1}
-        ])
+        mock_result = _make_mock_query_result(
+            [{"code": "000001.SZ", "date": "20240102", "factor_name": "f1", "factor_value": 0.1}]
+        )
 
         mock_client_instance = mock.MagicMock()
         mock_client_instance.query_sql.return_value = mock_result
@@ -198,6 +200,105 @@ class TestTryLoadFactorFromDatafeed:
             df = _try_load_factor_from_datafeed(ctx)
 
         assert df is not None  # auto 也应该能取到数据
+
+
+# ============================================================================
+# SQL 注入防护回归（bandit B608 / CWE-89，2026-09-02 修复）
+#
+# 背景：start_date / end_date / stock_pool 三个变量以 f-string 直拼进 raw_sql，
+# 经 client.query_sql(raw_sql=...) 发往远端数据服务。query_sql 是远端
+# /api/ds/query 的 rawSql 透传、**不支持参数化绑定**，因此防护手段是白名单校验。
+# 本组用例锁定「非法输入被拒绝且不崩、不污染 SQL」这一安全边界。
+# ============================================================================
+
+
+class TestSqlInjectionGuard:
+    """非法日期 / 证券代码必须被拒绝，绝不进入 SQL 字面量。"""
+
+    def _run(self, monkeypatch, ctx):
+        """执行 helper，返回 (返回值, 实际发出的 SQL 或 None)。"""
+        from factor_engine_engine import _try_load_factor_from_datafeed
+
+        monkeypatch.setenv("JINGNI_URL", "https://jingni.example.com")
+        monkeypatch.setenv("JINGNI_TOKEN", "gsa_test_token")
+
+        mock_result = _make_mock_query_result(
+            [{"code": "000001.SZ", "date": "20240102", "factor_name": "f1", "factor_value": 0.1}]
+        )
+        client = mock.MagicMock()
+        client.query_sql.return_value = mock_result
+
+        with mock.patch("jingni_client.JingniClient", return_value=client):
+            got = _try_load_factor_from_datafeed(ctx)
+
+        if client.query_sql.call_args is None:
+            return got, None
+        return got, client.query_sql.call_args.kwargs.get("raw_sql", "")
+
+    def test_injection_in_start_date_rejected(self, monkeypatch):
+        """★ start_date 注入串：必须被拒绝（不发出查询），不得崩。"""
+        ctx = _make_ctx(
+            stock_pool=["000001.SZ"],
+            start="2024-01-01'; DROP TABLE factor_daily--",
+            end="2024-06-30",
+        )
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is None, f"注入型 start_date 必须被拒绝，实际返回: {got!r}"
+        assert sql is None, f"拒绝时不得发出任何 SQL，实际发出: {sql!r}"
+
+    def test_injection_in_end_date_rejected(self, monkeypatch):
+        """★ end_date 注入串：必须被拒绝。"""
+        ctx = _make_ctx(
+            stock_pool=["000001.SZ"],
+            start="2024-01-01",
+            end="2024-06-30' OR '1'='1",
+        )
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is None
+        assert sql is None
+
+    def test_injection_in_stock_pool_rejected_when_all_invalid(self, monkeypatch):
+        """★ stock_pool 全为注入串：不得退化成「不带 IN 子句 = 全表查询」。"""
+        ctx = _make_ctx(
+            stock_pool=["600000.SH'); DROP TABLE factor_daily--"],
+            start="2024-01-01",
+            end="2024-06-30",
+        )
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is None
+        assert sql is None, "全非法时绝不能发出无 IN 子句的全表查询"
+
+    def test_invalid_code_dropped_valid_code_kept(self, monkeypatch):
+        """混合股票池：非法项被丢弃并留痕，合法项仍参与查询。"""
+        ctx = _make_ctx(
+            stock_pool=["000001.SZ", "BAD'); DROP TABLE--", "600000.SH"],
+            start="2024-01-01",
+            end="2024-06-30",
+        )
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is not None
+        assert "'000001.SZ'" in sql
+        assert "'600000.SH'" in sql
+        assert "DROP TABLE" not in sql, f"注入片段不得进入 SQL: {sql!r}"
+
+    def test_empty_start_date_rejected(self, monkeypatch):
+        """空日期（Context 默认值为 ""）必须被拒绝，不得拼出 BETWEEN '' AND ''。"""
+        ctx = _make_ctx(stock_pool=["000001.SZ"], start="", end="2024-06-30")
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is None
+        assert sql is None
+
+    def test_valid_input_still_builds_expected_sql(self, monkeypatch):
+        """回归：合法输入下 SQL 形态不变（YYYYMMDD + 代码单引号列表）。"""
+        ctx = _make_ctx(
+            stock_pool=["000001.SZ", "600000.SH"],
+            start="2024-01-01",
+            end="2024-06-30",
+        )
+        got, sql = self._run(monkeypatch, ctx)
+        assert got is not None
+        assert "BETWEEN '20240101' AND '20240630'" in sql
+        assert "ts_code IN ('000001.SZ','600000.SH')" in sql
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 当某个数据源不可用时（积分不足 / 限频 / 网络故障等），
 抛出一个明确的异常类型，DataEngine 据此判断是否切换到下一个数据源。
 """
+
 from __future__ import annotations
 
 

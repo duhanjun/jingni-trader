@@ -1,63 +1,69 @@
 ---
 name: reports-engine
-version: 1.0.0
 description: A股绩效归因与可视化报告引擎。支持三种报告类型：量化投资者生成包含净值曲线、绩效指标 TearSheet、月度收益热力图、申万行业归因、Brinson 分解、风格暴露分析的综合 HTML 报告；非量化投资者生成个股技术面深度分析（9 章节，含A股特色：资金面、龙虎榜）和基本面深度分析（10 章节，含A股特色：股东结构）独立报告；绩效复盘报告从实盘/模拟交易账本中提取成交记录，通过 FIFO round-trip 归组实现盈亏归因、执行质量分析和 A 股压力期表现分析。集成 TradingView 轻量级 K 线图（8 种可切换技术指标），支持 LLM 占位符注入。基于 QuantStats / Plotly / Matplotlib 输出交互式图表和结构化数据 JSON。
-author: quant-team
 license: MIT
-tags:
-  - quant-trading
-  - A股
-  - reports-engine
-  - 绩效
-  - 可视化
-  - quantstats
-  - plotly
-  - 个股分析
-  - 技术面
-  - 基本面
-  - TradingView
-dependencies:
-  - quantstats
-  - plotly>=5.15.0
-  - matplotlib>=3.7.0
-  - pandas>=2.0.0
-  - numpy>=1.24.0
-  - jinja2>=3.1.0
-environment_variables:
-  - name: QUANT_WORK_DIR
-    description: 工作目录根路径
-    required: false
-    default: "./workspace"
-  - name: REPORT_TITLE
-    description: 报告标题
-    required: false
-    default: "A股量化策略绩效报告"
-  - name: BENCHMARK
-    description: 基准指数
-    required: false
-    default: "000300.SH"
-  - name: INDUSTRY_STANDARD
-    description: 行业分类标准（sw=申万 / zz=中信）
-    required: false
-    default: "sw"
-  - name: CHART_THEME
-    description: 图表主题（plotly_white / plotly_dark）
-    required: false
-    default: "plotly_white"
-language: python
-python_version: "3.9+"
-entry_point: engine.py
-trigger_keywords:
-  - 报告
-  - 绩效
-  - 归因
-  - 可视化
-  - 热力图
-  - 净值曲线
-  - TearSheet
-  - 行业归因
-  - Brinson
-  - 风格暴露
+metadata:
+  standard: anthropic-claude-skill
+  jingni:
+    version: "1.0.0"
+    category: 技术
+    author: quant-team
+    created: "2026-08-17"
+    tags:
+      - quant-trading
+      - A股
+      - reports-engine
+      - 绩效
+      - 可视化
+      - quantstats
+      - plotly
+      - 个股分析
+      - 技术面
+      - 基本面
+      - TradingView
+    maturity: stable
+    pip_dependencies:
+      - plotly>=5.15.0
+      - pandas>=2.0.0
+      - numpy>=1.24.0
+      - jinja2>=3.1.0
+      - openai>=1.0.0  # LLM 占位符注入（scripts/llm_client.py）
+    runtime:
+      language: python
+      python_version: "3.9+"
+      entry_point: engine.py
+      environment_variables:
+        - name: QUANT_WORK_DIR
+          description: 工作目录根路径
+          required: false
+          default: "./workspace"
+        - name: REPORT_TITLE
+          description: 报告标题
+          required: false
+          default: "A股量化策略绩效报告"
+        - name: BENCHMARK
+          description: 基准指数
+          required: false
+          default: "000300.SH"
+        - name: INDUSTRY_STANDARD
+          description: 行业分类标准（sw=申万 / zz=中信）
+          required: false
+          default: "sw"
+        - name: CHART_THEME
+          description: 图表主题（plotly_white / plotly_dark）
+          required: false
+          default: "plotly_white"
+      trigger_keywords:
+        - 报告
+        - 绩效
+        - 归因
+        - 可视化
+        - 热力图
+        - 净值曲线
+        - TearSheet
+        - 行业归因
+        - Brinson
+        - 风格暴露
   - 技术面分析
   - 基本面分析
   - 个股分析
@@ -109,7 +115,7 @@ attribution/portfolio/execution 三类报告统一由 `report_intent` 直接映�
 
 ### 自包含插件架构
 
-7 份内置报告统一走**自包含插件**路径（`plugins/<id>/` 内含 render.py + 专属模板/辅助模块），render.py 仅依赖 `scripts.*` 公共库（含 `compute_report_data`），不依赖 `engine.py` 内部函数（含 fallback_report，已自包含，委托 technical_report / fundamental_report 插件渲染，无内置模板内核回调）。HTML 组装只在插件层发生，全项目仅一套「插件厨房」。
+8 份内置报告统一走**自包含插件**路径（`plugins/<id>/` 内含 render.py + 专属模板/辅助模块），render.py 仅依赖 `scripts.*` 公共库（含 `compute_report_data`），不依赖 `engine.py` 内部函数（含 fallback_report，已自包含，委托 technical_report / fundamental_report 插件渲染，无内置模板内核回调）。HTML 组装只在插件层发生，全项目仅一套「插件厨房」。
 
 | 插件 id | report_type | 内容 | 专属模块 |
 |--------|------------|------|---------|
@@ -120,6 +126,7 @@ attribution/portfolio/execution 三类报告统一由 `report_intent` 直接映�
 | `execution_report` | execution | 执行监控 | `scripts.templates.execution_report` |
 | `backtest_report` | backtest | 回测绩效 | `backtest_helpers.py`（暴露计算） |
 | `factor_analysis_report` | factor_analysis | 因子分析汇总 | `factor_analysis_report.html.j2` |
+| `fallback_report` | fallback | 兜底默认个股报告（技术面+基本面） | 委托 technical_report / fundamental_report 渲染 |
 
 **公共库**（插件复用，不属任何单个插件）：`scripts/report_generator.py`（`ReportGenerator`，回测/归因共用）、`scripts/renderers`、`scripts/charts`、`scripts/templates`、`scripts/config.py`、`scripts/template_engine.py`（`compute_report_data` 供技术/基本面插件复用）。
 
@@ -191,10 +198,10 @@ attribution/portfolio/execution 三类报告统一由 `report_intent` 直接映�
 
 ## K 线图功能
 
-- 基于 TradingView lightweight-charts（CDN 加载）
+- 基于 TradingView lightweight-charts（库随仓 vendor 内联，**离线可用、零外链**，版本锁定 4.1.3 / Apache-2.0）
 - 支持 8 种可切换技术指标：成交量、MACD、RSI、KDJ、BOLL、WR、CCI、OBV
 - 显示 MA5/MA10/MA20/MA60 均线
-- 不显示支撑/阻力位标签（仅显示基本 K 线 + 均线）
+- 支撑/阻力位标签仅在 `show_support_resistance=True` 时显示（默认仅 K 线 + 均线）
 
 ## 报告结构（量化投资者）
 

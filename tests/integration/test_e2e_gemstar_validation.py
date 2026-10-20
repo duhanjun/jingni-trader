@@ -17,6 +17,7 @@
 - 分析路径（DATA → FACTOR → REPORT）：覆盖 P0-1/2, P1-2/3/4
 - 策略路径（DATA → FACTOR → MODEL → BACKTEST → REPORT）：覆盖 P0-3, P1-1（PaperExecutor）
 """
+
 from __future__ import annotations
 
 import json
@@ -25,21 +26,16 @@ import sys
 
 import pytest
 
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本文件用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
-pytestmark = [
-    pytest.mark.heavy,
-]
-
 
 # ============================================================================
 # 公共夹具
 # ============================================================================
 
+
 def _build_synthetic_external_data():
     """构造最小可用 OHLCV DataFrame 注入 ctx.external_data。"""
     from synthetic_data import make_synthetic_daily
+
     return make_synthetic_daily(
         codes=["000001.SZ", "600000.SH"],
         start="2024-01-01",
@@ -65,12 +61,14 @@ def isolated_workdir(tmp_path, monkeypatch):
 # P1-4 验证：Context 是 Pydantic BaseModel
 # ============================================================================
 
+
 class TestP14PydanticContext:
     """P1-4: 验证 Context 已改造为 Pydantic V2 BaseModel。"""
 
     def test_context_is_pydantic_basemodel(self):
         """Context 实例应为 pydantic.BaseModel 子类"""
         from scripts.context import Context
+
         try:
             from pydantic import BaseModel
         except ImportError:
@@ -81,6 +79,7 @@ class TestP14PydanticContext:
     def test_context_extra_forbid_or_ignore(self):
         """Context.model_config 应设置 extra 策略"""
         from scripts.context import Context
+
         # PRD P1-4 要求 extra="ignore"（向后兼容）
         assert hasattr(Context, "model_config")
         # extra 可以是 "ignore" 或 "forbid"，至少配置了
@@ -89,6 +88,7 @@ class TestP14PydanticContext:
     def test_context_to_dict_and_from_dict_roundtrip(self):
         """兼容接口 to_dict / from_dict 往返"""
         from scripts.context import Context
+
         ctx = Context(task_id="t1", user_intent="测试", stock_pool=["000001.SZ"])
         d = ctx.to_dict()
         assert d["task_id"] == "t1"
@@ -102,6 +102,9 @@ class TestP14PydanticContext:
 # P1-2 验证：FSM 转移日志
 # ============================================================================
 
+
+@pytest.mark.heavy
+@pytest.mark.requires_sklearn
 class TestP12FSMTransitions:
     """P1-2: 验证管道执行时 FSM 转移被记录到 ctx.metadata.fsm_transitions。"""
 
@@ -131,6 +134,7 @@ class TestP12FSMTransitions:
     def test_fsm_rejects_illegal_transition(self):
         """FSM 应拒绝非法转移（例如 REPORT → DATA 回退）"""
         from scripts.fsm import DailyFSM
+
         fsm = DailyFSM()
         # 合法：INITIALIZED → DATA
         fsm.transition("INITIALIZED", "DATA")
@@ -143,11 +147,15 @@ class TestP12FSMTransitions:
 # 分析路径端到端：验证 P0-1/P0-2/P1-2/P1-3/P1-4 协同
 # ============================================================================
 
+
+@pytest.mark.heavy
+@pytest.mark.requires_sklearn
 class TestAnalysisPathE2E:
     """分析路径（DATA → FACTOR → REPORT）端到端验证。"""
 
     def _run_analysis_pipeline(self, isolated_workdir):
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("分析000001.SZ技术面")
         ctx.stock_pool = ["000001.SZ", "600000.SH"]
@@ -182,13 +190,12 @@ class TestAnalysisPathE2E:
         if dq is not None:
             assert isinstance(dq, dict), f"data_quality 应为 dict: {dq}"
             mode = dq.get("mode")
-            assert mode in ("normal", "degraded", "abort"), (
-                f"P0-2 data_quality.mode 应为三态之一, 实际: {mode}"
-            )
+            assert mode in ("normal", "degraded", "abort"), f"P0-2 data_quality.mode 应为三态之一, 实际: {mode}"
         else:
             # data_quality 不存在时，验证质量门模块本身可正常加载
             # （P0-2 实现存在性验证，而非强制每条路径都触发）
             import importlib.util as ilu
+
             ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             DE_SCRIPTS = os.path.join(ROOT, "skills", "data-engine", "scripts")
             qg_path = os.path.join(DE_SCRIPTS, "quality_gate.py")
@@ -204,11 +211,15 @@ class TestAnalysisPathE2E:
 # P1-3 验证：run_manifest.json + sidecar manifest
 # ============================================================================
 
+
+@pytest.mark.heavy
+@pytest.mark.requires_sklearn
 class TestP13ManifestE2E:
     """P1-3: 验证 run 结束后 run_manifest.json 与 sidecar manifest 正确落盘。"""
 
     def _run_analysis_pipeline(self, isolated_workdir):
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("分析000001.SZ技术面")
         ctx.stock_pool = ["000001.SZ", "600000.SH"]
@@ -225,15 +236,13 @@ class TestP13ManifestE2E:
         results = self._run_analysis_pipeline(isolated_workdir)
         run_manifest_path = results.get("run_manifest", "")
         assert run_manifest_path, "results 应包含 run_manifest 路径"
-        assert os.path.isfile(run_manifest_path), (
-            f"run_manifest.json 不存在: {run_manifest_path}"
-        )
+        assert os.path.isfile(run_manifest_path), f"run_manifest.json 不存在: {run_manifest_path}"
 
     def test_run_manifest_structure(self, isolated_workdir):
         """run_manifest.json 结构符合 PRD P1-3.6"""
         results = self._run_analysis_pipeline(isolated_workdir)
         run_manifest_path = results["run_manifest"]
-        with open(run_manifest_path, "r", encoding="utf-8") as f:
+        with open(run_manifest_path, encoding="utf-8") as f:
             manifest = json.load(f)
 
         # 必需字段
@@ -278,9 +287,7 @@ class TestP13ManifestE2E:
                 elif os.path.isfile(os.path.join(artifacts_dir, fname)):
                     artifact_count += 1
 
-        assert sidecar_count > 0, (
-            f"应至少有一个 sidecar manifest, sidecar={sidecar_count}, artifact={artifact_count}"
-        )
+        assert sidecar_count > 0, f"应至少有一个 sidecar manifest, sidecar={sidecar_count}, artifact={artifact_count}"
 
     def test_sidecar_manifest_structure(self, isolated_workdir):
         """sidecar manifest 结构符合 PRD P1-3.2"""
@@ -300,7 +307,7 @@ class TestP13ManifestE2E:
                 if not fname.endswith(".manifest.json"):
                     continue
                 manifest_path = os.path.join(artifacts_dir, fname)
-                with open(manifest_path, "r", encoding="utf-8") as f:
+                with open(manifest_path, encoding="utf-8") as f:
                     manifest = json.load(f)
                 assert "name" in manifest
                 assert "version" in manifest
@@ -319,15 +326,16 @@ class TestP13ManifestE2E:
 # P0-3 验证：RuleJudge 五硬门（通过直接调用 backtest-engine 验证）
 # ============================================================================
 
+
 class TestP03RuleJudgeE2E:
     """P0-3: 验证 RuleJudge 在回测产物上正确生成 verdict。"""
 
     def test_rule_judge_generates_verdict_on_backtest_metadata(self, isolated_workdir):
         """回测阶段 metadata 应含 verdict（通过 RuleJudge 生成）"""
         # 直接构造一个 backtest 产物并调用 RuleJudge
-        from scripts.context import Context
         # 切换到 backtest-engine 的 scripts 包
         import importlib.util as ilu
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         BE_SCRIPTS = os.path.join(ROOT, "skills", "backtest-engine", "scripts")
 
@@ -344,8 +352,7 @@ class TestP03RuleJudgeE2E:
         spec.loader.exec_module(pkg)
 
         # 加载 rule_judge
-        spec = ilu.spec_from_file_location(
-            "scripts.rule_judge", os.path.join(BE_SCRIPTS, "rule_judge.py"))
+        spec = ilu.spec_from_file_location("scripts.rule_judge", os.path.join(BE_SCRIPTS, "rule_judge.py"))
         rule_judge_mod = ilu.module_from_spec(spec)
         sys.modules["scripts.rule_judge"] = rule_judge_mod
         spec.loader.exec_module(rule_judge_mod)
@@ -353,6 +360,7 @@ class TestP03RuleJudgeE2E:
         # 构造一个 Sharpe 合格的回测结果
         import numpy as np
         import pandas as pd
+
         np.random.seed(42)
         # 300 期日收益（≥ 252 一段 + 余下一段，触发分段一致性检查）
         daily_returns = np.random.normal(0.0006, 0.01, 300)
@@ -400,6 +408,7 @@ class TestP03RuleJudgeE2E:
 # P1-1 验证：JSONL Paper Trading 账本
 # ============================================================================
 
+
 class TestP11PaperLedgerE2E:
     """P1-1: 验证 PaperExecutor 集成追加式 JSONL 账本。"""
 
@@ -407,6 +416,7 @@ class TestP11PaperLedgerE2E:
         """PaperExecutor 初始化时应从 ledger 重建状态（无历史则用初始资金）"""
         # 切换到 execution-monitor-engine 的 scripts 包
         import importlib.util as ilu
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         EXEC_SCRIPTS = os.path.join(ROOT, "skills", "execution-monitor-engine", "scripts")
 
@@ -421,8 +431,7 @@ class TestP11PaperLedgerE2E:
         spec.loader.exec_module(pkg)
 
         # 加载 paper_ledger
-        spec = ilu.spec_from_file_location(
-            "scripts.paper_ledger", os.path.join(EXEC_SCRIPTS, "paper_ledger.py"))
+        spec = ilu.spec_from_file_location("scripts.paper_ledger", os.path.join(EXEC_SCRIPTS, "paper_ledger.py"))
         paper_ledger_mod = ilu.module_from_spec(spec)
         sys.modules["scripts.paper_ledger"] = paper_ledger_mod
         spec.loader.exec_module(paper_ledger_mod)
@@ -430,8 +439,10 @@ class TestP11PaperLedgerE2E:
         # 用临时 ledger 路径
         ledger_path = str(tmp_path / "test_ledger.jsonl")
         from pathlib import Path
+
         # 写入一条买入记录
         from datetime import datetime
+
         record = paper_ledger_mod.PaperTradeRecordV1(
             execution_id="20260802_0001",
             trade_date="2026-08-01",
@@ -461,6 +472,7 @@ class TestP11PaperLedgerE2E:
         import importlib.util as ilu
         from pathlib import Path
         from datetime import datetime
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         EXEC_SCRIPTS = os.path.join(ROOT, "skills", "execution-monitor-engine", "scripts")
 
@@ -474,8 +486,7 @@ class TestP11PaperLedgerE2E:
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
 
-        spec = ilu.spec_from_file_location(
-            "scripts.paper_ledger", os.path.join(EXEC_SCRIPTS, "paper_ledger.py"))
+        spec = ilu.spec_from_file_location("scripts.paper_ledger", os.path.join(EXEC_SCRIPTS, "paper_ledger.py"))
         paper_ledger_mod = ilu.module_from_spec(spec)
         sys.modules["scripts.paper_ledger"] = paper_ledger_mod
         spec.loader.exec_module(paper_ledger_mod)
@@ -528,12 +539,14 @@ class TestP11PaperLedgerE2E:
 # P0-4 验证：Frozen Core 路径策略
 # ============================================================================
 
+
 class TestP04FrozenCoreE2E:
     """P0-4: 验证 frozen core 路径策略保护机制。"""
 
     def test_path_policy_loader_initializes(self):
         """path_policy_loader 能正常加载 GitChangeTracker"""
         from scripts.path_policy_loader import get_git_tracker
+
         tracker = get_git_tracker()
         # tracker 可能为 None（非 git 环境），但不应抛异常
         assert tracker is None or hasattr(tracker, "pre_snapshot")
@@ -541,14 +554,17 @@ class TestP04FrozenCoreE2E:
     def test_frozen_core_files_listed(self):
         """frozen core 清单应包含 PRD 规定的 6 项关键文件"""
         from scripts.path_policy_loader import get_git_tracker
+
         tracker = get_git_tracker()
         if tracker is None:
             pytest.skip("非 git 环境，跳过 frozen core 验证")
 
         # frozen core 文件清单（PRD P0-4）
         expected_frozen = [
-            "real_broker", "risk",
-            "schemas/order", "schemas/execution_report",
+            "real_broker",
+            "risk",
+            "schemas/order",
+            "schemas/execution_report",
             "engine.py",
             "portfolio-risk-engine/scripts/cost.py",
         ]
@@ -560,9 +576,7 @@ class TestP04FrozenCoreE2E:
         else:
             # 校验清单包含关键文件
             for expected in expected_frozen:
-                assert any(expected in f for f in frozen_list), (
-                    f"frozen core 缺少: {expected}, 实际: {frozen_list}"
-                )
+                assert any(expected in f for f in frozen_list), f"frozen core 缺少: {expected}, 实际: {frozen_list}"
 
     def test_audit_log_written_on_violation(self, isolated_workdir):
         """路径策略违规应写入 audit/path_violations.jsonl"""
@@ -578,17 +592,18 @@ class TestP04FrozenCoreE2E:
 # P0-1 验证：PIT 强制契约（通过 pit_filter 直接验证）
 # ============================================================================
 
+
 class TestP01PITContractE2E:
     """P0-1: 验证 PIT (Point-in-Time) 数据契约。"""
 
     def test_pit_filter_exists_and_callable(self):
         """pit_filter 函数应存在且可调用"""
         import importlib.util as ilu
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         DE_SCRIPTS = os.path.join(ROOT, "skills", "data-engine", "scripts")
 
-        spec = ilu.spec_from_file_location(
-            "_pit_test", os.path.join(DE_SCRIPTS, "pit.py"))
+        spec = ilu.spec_from_file_location("_pit_test", os.path.join(DE_SCRIPTS, "pit.py"))
         pit_mod = ilu.module_from_spec(spec)
         spec.loader.exec_module(pit_mod)
 
@@ -599,21 +614,23 @@ class TestP01PITContractE2E:
         """pit_filter 应过滤掉 disclosure_date 晚于查询日的记录"""
         import pandas as pd
         import importlib.util as ilu
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         DE_SCRIPTS = os.path.join(ROOT, "skills", "data-engine", "scripts")
 
-        spec = ilu.spec_from_file_location(
-            "_pit_test", os.path.join(DE_SCRIPTS, "pit.py"))
+        spec = ilu.spec_from_file_location("_pit_test", os.path.join(DE_SCRIPTS, "pit.py"))
         pit_mod = ilu.module_from_spec(spec)
         spec.loader.exec_module(pit_mod)
 
         # 构造含 disclosure_date 的数据
-        df = pd.DataFrame({
-            "code": ["000001.SZ"] * 3,
-            "date": ["2024-01-01", "2024-04-01", "2024-07-01"],
-            "disclosure_date": ["2024-02-01", "2024-05-01", "2024-08-01"],
-            "value": [1.0, 2.0, 3.0],
-        })
+        df = pd.DataFrame(
+            {
+                "code": ["000001.SZ"] * 3,
+                "date": ["2024-01-01", "2024-04-01", "2024-07-01"],
+                "disclosure_date": ["2024-02-01", "2024-05-01", "2024-08-01"],
+                "value": [1.0, 2.0, 3.0],
+            }
+        )
 
         # 查询日 2024-06-01：应只保留 disclosure_date ≤ 2024-06-01 的记录
         filtered = pit_mod.pit_filter(df, asof="2024-06-01")
@@ -626,18 +643,23 @@ class TestP01PITContractE2E:
 # P0-2 验证：三态数据质量门
 # ============================================================================
 
+
 class TestP02DataQualityGateE2E:
     """P0-2: 验证三态数据质量门。"""
 
     def test_quality_gate_class_exists(self):
         """DataQualityGate 类应存在"""
         import importlib.util as ilu
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         DE_SCRIPTS = os.path.join(ROOT, "skills", "data-engine", "scripts")
 
-        spec = ilu.spec_from_file_location(
-            "_qg_test", os.path.join(DE_SCRIPTS, "quality_gate.py"))
+        spec = ilu.spec_from_file_location("_qg_test", os.path.join(DE_SCRIPTS, "quality_gate.py"))
         qg_mod = ilu.module_from_spec(spec)
+        # 必须先注册到 sys.modules：quality_gate.py 内 QualityVerdict 是 @dataclass，
+        # 且自 PEP604 兼容修复起启用 `from __future__ import annotations`（字符串注解），
+        # dataclass 需按 cls.__module__ 查 sys.modules 解析注解，否则崩溃。
+        sys.modules["_qg_test"] = qg_mod
         spec.loader.exec_module(qg_mod)
 
         assert hasattr(qg_mod, "DataQualityGate"), "quality_gate.py 应导出 DataQualityGate"
@@ -645,13 +667,13 @@ class TestP02DataQualityGateE2E:
     def test_quality_gate_returns_three_states(self):
         """质量门应返回 normal/degraded/abort 三态之一"""
         import importlib.util as ilu
-        import pandas as pd
+
         ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         DE_SCRIPTS = os.path.join(ROOT, "skills", "data-engine", "scripts")
 
-        spec = ilu.spec_from_file_location(
-            "_qg_test", os.path.join(DE_SCRIPTS, "quality_gate.py"))
+        spec = ilu.spec_from_file_location("_qg_test", os.path.join(DE_SCRIPTS, "quality_gate.py"))
         qg_mod = ilu.module_from_spec(spec)
+        sys.modules["_qg_test"] = qg_mod  # 需注册（dataclass 字符串注解解析依赖 sys.modules）
         spec.loader.exec_module(qg_mod)
 
         gate = qg_mod.DataQualityGate()
@@ -670,12 +692,14 @@ class TestP02DataQualityGateE2E:
 # 综合验证：分析路径 + 策略路径产物完整性
 # ============================================================================
 
+
 class TestPipelineIntegrityE2E:
     """综合验证：两条路径的产物完整性。"""
 
     def test_analysis_pipeline_produces_all_artifacts(self, isolated_workdir):
         """分析路径应产出 DATA/FACTOR/REPORT 三个产物"""
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("分析000001.SZ技术面")
         ctx.stock_pool = ["000001.SZ", "600000.SH"]
@@ -702,6 +726,7 @@ class TestPipelineIntegrityE2E:
     def test_pipeline_archive_directory_structure(self, isolated_workdir):
         """归档目录应包含 step_* 子目录与 pipeline_summary"""
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("分析000001.SZ技术面")
         ctx.stock_pool = ["000001.SZ", "600000.SH"]

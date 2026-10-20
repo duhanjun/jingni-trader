@@ -30,11 +30,7 @@ DATA_ENGINE_PATH = os.path.join(DATA_ENGINE_DIR, "engine.py")
 
 
 def _load_data_engine_module():
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -42,9 +38,7 @@ def _load_data_engine_module():
     scripts_dir = os.path.join(DATA_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = ilu.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = ilu.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = ilu.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -73,9 +67,7 @@ def _register_data_engine_scripts():
     scripts_dir = os.path.join(DATA_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = ilu.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = ilu.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = ilu.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -92,9 +84,7 @@ def _seed_cache(tmp_path, data_type, symbol, df, meta=None):
     p = type_dir / f"{symbol}.parquet"
     df.to_parquet(p, index=False)
     if meta is not None:
-        (type_dir / f"{symbol}.parquet.meta.json").write_text(
-            json.dumps(meta), encoding="utf-8"
-        )
+        (type_dir / f"{symbol}.parquet.meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return str(p)
 
 
@@ -226,16 +216,22 @@ class TestEngineIncremental:
 
         # 旧缓存：600519 截至 2024-06-30（qfq）
         old = _daily_df(["600519.SH"], "2024-01-01", "2024-06-30")
-        _seed_cache(tmp_path, "daily", "600519.SH", old,
-                    meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()})
+        _seed_cache(
+            tmp_path,
+            "daily",
+            "600519.SH",
+            old,
+            meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()},
+        )
 
         # 让增量区间 [2024-07-01, 2024-07-31] 返回新数据，整段 [2024-01-01, ...] 也返回（验证只用了增量）
         new_seg = _daily_df(["600519.SH"], "2024-07-01", "2024-07-31")
         full = _daily_df(["600519.SH"], "2024-01-01", "2024-07-31")
         calls = {"incremental": 0, "full": 0}
 
-        def fake_fetch_and_clean(symbols=None, start_date=None, end_date=None, adjust="qfq",
-                                external_data=None, override_start=None, **kw):
+        def fake_fetch_and_clean(
+            symbols=None, start_date=None, end_date=None, adjust="qfq", external_data=None, override_start=None, **kw
+        ):
             if override_start == "2024-07-01":
                 calls["incremental"] += 1
                 return new_seg
@@ -246,8 +242,7 @@ class TestEngineIncremental:
 
         _register_data_engine_scripts()
         merged, used = engine._maybe_incremental(
-            data_type="daily", symbols=["600519.SH"],
-            start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
+            data_type="daily", symbols=["600519.SH"], start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
         )
         assert used is True, "应走增量"
         assert calls["incremental"] == 1 and calls["full"] == 0, "应只拉增量区间，不拉全量"
@@ -258,8 +253,13 @@ class TestEngineIncremental:
         mod, engine = self._make_engine(monkeypatch, tmp_path)
 
         old = _daily_df(["600519.SH"], "2024-01-01", "2024-06-30")
-        _seed_cache(tmp_path, "daily", "600519.SH", old,
-                    meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()})
+        _seed_cache(
+            tmp_path,
+            "daily",
+            "600519.SH",
+            old,
+            meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()},
+        )
 
         # 增量区间返回的数据与旧缓存重叠窗口价格跳变 → 修正感知 → 回退全量
         new_seg = _daily_df(["600519.SH"], "2024-07-01", "2024-07-31")
@@ -271,8 +271,7 @@ class TestEngineIncremental:
 
         _register_data_engine_scripts()
         merged, used = engine._maybe_incremental(
-            data_type="daily", symbols=["600519.SH"],
-            start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
+            data_type="daily", symbols=["600519.SH"], start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
         )
         assert used is False, "检测到修正应回退全量（used=False）"
         assert merged is None
@@ -283,8 +282,7 @@ class TestEngineIncremental:
         engine.fetch_and_clean = lambda *a, **k: _daily_df(["600519.SH"], "2024-01-01", "2024-07-31")
         _register_data_engine_scripts()
         merged, used = engine._maybe_incremental(
-            data_type="daily", symbols=["600519.SH"],
-            start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
+            data_type="daily", symbols=["600519.SH"], start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
         )
         assert used is False and merged is None
 
@@ -297,13 +295,17 @@ class TestEngineIncremental:
         engine.logger = mod.logger
         engine.data_sources = ["westock"]
         old = _daily_df(["600519.SH"], "2024-01-01", "2024-06-30")
-        _seed_cache(tmp_path, "daily", "600519.SH", old,
-                    meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()})
+        _seed_cache(
+            tmp_path,
+            "daily",
+            "600519.SH",
+            old,
+            meta={"adjust": "qfq", "cached_end": "2024-06-30", "fetch_ts": time.time()},
+        )
         engine.fetch_and_clean = mock.MagicMock()
         _register_data_engine_scripts()
         merged, used = engine._maybe_incremental(
-            data_type="daily", symbols=["600519.SH"],
-            start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
+            data_type="daily", symbols=["600519.SH"], start_date="2024-01-01", end_date="2024-07-31", adjust="qfq"
         )
         assert used is False and merged is None
         engine.fetch_and_clean.assert_not_called()

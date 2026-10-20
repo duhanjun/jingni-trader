@@ -24,17 +24,19 @@ T2-8: 新增 polars 后端
 - 按因子名长度降序保留较长名字（保持与原版相同）
 - 已被剔除的因子不再参与后续比较
 """
+
+from __future__ import annotations
+
 import logging
 import os
-from typing import List, Optional, Dict, Any, Set
+from typing import List, Dict, Any, Set
 
-import numpy as np
 import pandas as pd
 
 logger = logging.getLogger("vectorized_correlation")
 
 
-def _resolve_backend(backend: Optional[str]) -> str:
+def _resolve_backend(backend: str | None) -> str:
     """统一后端选择逻辑。"""
     if backend is None:
         backend = os.environ.get("QUANT_FACTOR_BACKEND", "pandas")
@@ -42,6 +44,7 @@ def _resolve_backend(backend: Optional[str]) -> str:
     if backend == "auto":
         try:
             import polars  # noqa: F401
+
             return "polars"
         except ImportError:
             return "pandas"
@@ -49,6 +52,7 @@ def _resolve_backend(backend: Optional[str]) -> str:
     if backend == "polars":
         try:
             import polars  # noqa: F401
+
             return "polars"
         except ImportError:
             logger.warning("polars 未安装，自动回退 pandas 后端")
@@ -59,9 +63,9 @@ def _resolve_backend(backend: Optional[str]) -> str:
 
 def correlation_analysis(
     factor_df: pd.DataFrame,
-    factor_names: Optional[List[str]] = None,
+    factor_names: List[str] | None = None,
     max_correlation: float = 0.7,
-    backend: Optional[str] = None,
+    backend: str | None = None,
 ) -> Dict[str, Any]:
     """
     因子相关性分析
@@ -87,10 +91,7 @@ def correlation_analysis(
         }
 
     if factor_names is None:
-        factor_names = [
-            c for c in factor_df.columns
-            if c not in ("code", "date", "industry")
-        ]
+        factor_names = [c for c in factor_df.columns if c not in ("code", "date", "industry")]
 
     if not factor_names:
         return {
@@ -113,10 +114,7 @@ def correlation_analysis(
     to_remove: Set[str] = _select_removals(corr_matrix, factor_names, max_correlation)
     selected = [f for f in factor_names if f not in to_remove]
 
-    logger.info(
-        f"因子相关性分析：原始 {len(factor_names)} 个，"
-        f"剔除 {len(to_remove)} 个，保留 {len(selected)} 个"
-    )
+    logger.info(f"因子相关性分析：原始 {len(factor_names)} 个，剔除 {len(to_remove)} 个，保留 {len(selected)} 个")
 
     return {
         "correlation_matrix": corr_matrix.to_dict(),
@@ -152,9 +150,7 @@ def _corr_polars(
     pdf = pl.from_pandas(factor_df[cols].copy(), include_index=False)
 
     # 按 date 分组求均值，等价于 pandas groupby('date')[factor_names].mean()
-    factor_means = pdf.group_by("date", maintain_order=True).agg(
-        [pl.col(f).mean() for f in factor_names]
-    )
+    factor_means = pdf.group_by("date", maintain_order=True).agg([pl.col(f).mean() for f in factor_names])
 
     # 计算相关性矩阵（polars 的 corr 使用 Pearson 相关性）
     corr_pl = factor_means.select(factor_names).corr()

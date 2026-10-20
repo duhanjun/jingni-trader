@@ -29,12 +29,12 @@ Processor 名解析
 通过 ``PROCESSOR_REGISTRY`` 字典映射类名到类对象。
 新增 Processor 时需在 ``PROCESSOR_REGISTRY`` 中注册。
 """
+
 from __future__ import annotations
 
 import logging
-import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import yaml
 
@@ -71,7 +71,7 @@ def register_processor(name: str, cls: type) -> None:
 
 
 def load_pipeline_config(
-    work_dir: Optional[Path] = None,
+    work_dir: Path | None = None,
     config_filename: str = "pipeline.yaml",
 ) -> List[Processor]:
     """加载 pipeline 配置，返回 Processor 列表。
@@ -102,7 +102,7 @@ def load_pipeline_config(
         if path.exists():
             logger.info(f"加载 pipeline 配置: {path}")
             try:
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, encoding="utf-8") as f:
                     config = yaml.safe_load(f)
                 return parse_yaml_to_processors(config)
             except Exception as e:
@@ -134,9 +134,7 @@ def parse_yaml_to_processors(config: Dict[str, Any]) -> List[Processor]:
 
     pipeline = config.get("pipeline")
     if not isinstance(pipeline, list):
-        raise ValueError(
-            f"pipeline 配置必须包含 'pipeline' 列表，实际: {type(pipeline).__name__}"
-        )
+        raise ValueError(f"pipeline 配置必须包含 'pipeline' 列表，实际: {type(pipeline).__name__}")
 
     processors: List[Processor] = []
     for i, item in enumerate(pipeline):
@@ -149,10 +147,7 @@ def parse_yaml_to_processors(config: Dict[str, Any]) -> List[Processor]:
 
         if name not in PROCESSOR_REGISTRY:
             available = ", ".join(sorted(PROCESSOR_REGISTRY.keys()))
-            raise ValueError(
-                f"pipeline[{i}] 引用了未注册的 Processor '{name}'；"
-                f"可用: {available}"
-            )
+            raise ValueError(f"pipeline[{i}] 引用了未注册的 Processor '{name}'；可用: {available}")
 
         enabled = item.get("enabled", True)
         if not enabled:
@@ -161,9 +156,7 @@ def parse_yaml_to_processors(config: Dict[str, Any]) -> List[Processor]:
 
         params = item.get("params", {}) or {}
         if not isinstance(params, dict):
-            raise ValueError(
-                f"pipeline[{i}] {name} 的 params 必须是 dict，实际: {type(params).__name__}"
-            )
+            raise ValueError(f"pipeline[{i}] {name} 的 params 必须是 dict，实际: {type(params).__name__}")
 
         cls = PROCESSOR_REGISTRY[name]
         try:

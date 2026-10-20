@@ -13,9 +13,12 @@ Qlib Alpha158 风格因子库
   - 日内: intraday_range, intraday_return, volume_price_corr_20d
   - 估值: lncap
 """
+
+from __future__ import annotations
+
 import pandas as pd
 import numpy as np
-from typing import List, Dict, Optional
+from typing import List, Dict
 
 
 class Alpha158FactorEngine:
@@ -85,11 +88,11 @@ class Alpha158FactorEngine:
         obv = pd.Series(0, index=df.index, dtype=float)
         for i in range(1, len(df)):
             if close_diff.iloc[i] > 0:
-                obv.iloc[i] = obv.iloc[i-1] + df["volume"].iloc[i]
+                obv.iloc[i] = obv.iloc[i - 1] + df["volume"].iloc[i]
             elif close_diff.iloc[i] < 0:
-                obv.iloc[i] = obv.iloc[i-1] - df["volume"].iloc[i]
+                obv.iloc[i] = obv.iloc[i - 1] - df["volume"].iloc[i]
             else:
-                obv.iloc[i] = obv.iloc[i-1]
+                obv.iloc[i] = obv.iloc[i - 1]
         return obv
 
     def _register_factors(self):
@@ -98,8 +101,9 @@ class Alpha158FactorEngine:
             name = f"momentum_{n}d"
             desc = f"{n}日动量: close_t / close_{{t-{n}}} - 1"
             self._factors[name] = {
-                "category": "momentum", "description": desc,
-                "fn": lambda g: g["close"].pct_change(n)
+                "category": "momentum",
+                "description": desc,
+                "fn": lambda g: g["close"].pct_change(n),
             }
 
         for n in [1, 5, 10, 20, 60, 120]:
@@ -107,16 +111,22 @@ class Alpha158FactorEngine:
 
         # MACD 系列
         self._factors["macd"] = {
-            "category": "momentum", "description": "MACD: EMA12 - EMA26",
-            "fn": lambda g: g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()
+            "category": "momentum",
+            "description": "MACD: EMA12 - EMA26",
+            "fn": lambda g: g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean(),
         }
         self._factors["macd_signal"] = {
-            "category": "momentum", "description": "MACD Signal: EMA9 of MACD",
-            "fn": lambda g: (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()).ewm(span=9).mean()
+            "category": "momentum",
+            "description": "MACD Signal: EMA9 of MACD",
+            "fn": lambda g: (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()).ewm(span=9).mean(),
         }
         self._factors["macd_hist"] = {
-            "category": "momentum", "description": "MACD Histogram: MACD - Signal",
-            "fn": lambda g: (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()) - (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()).ewm(span=9).mean()
+            "category": "momentum",
+            "description": "MACD Histogram: MACD - Signal",
+            "fn": lambda g: (
+                (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean())
+                - (g["close"].ewm(span=12).mean() - g["close"].ewm(span=26).mean()).ewm(span=9).mean()
+            ),
         }
 
         # 乖离率
@@ -124,8 +134,9 @@ class Alpha158FactorEngine:
             name = f"bias_{n}d"
             desc = f"{n}日乖离率: close / MA{n} - 1"
             self._factors[name] = {
-                "category": "momentum", "description": desc,
-                "fn": lambda g: g["close"] / g["close"].rolling(n).mean() - 1
+                "category": "momentum",
+                "description": desc,
+                "fn": lambda g: g["close"] / g["close"].rolling(n).mean() - 1,
             }
 
         for n in [5, 10, 20, 60]:
@@ -136,8 +147,9 @@ class Alpha158FactorEngine:
             name = f"roc_{n}d"
             desc = f"{n}日变化率: (close - close_{n}) / close_{n}"
             self._factors[name] = {
-                "category": "momentum", "description": desc,
-                "fn": lambda g: (g["close"] - g["close"].shift(n)) / g["close"].shift(n).replace(0, np.nan)
+                "category": "momentum",
+                "description": desc,
+                "fn": lambda g: (g["close"] - g["close"].shift(n)) / g["close"].shift(n).replace(0, np.nan),
             }
 
         for n in [10, 20]:
@@ -148,8 +160,9 @@ class Alpha158FactorEngine:
             name = f"reversal_{n}d"
             desc = f"{n}日反转: -momentum"
             self._factors[name] = {
-                "category": "reversal", "description": desc,
-                "fn": lambda g: -g["close"].pct_change(n)
+                "category": "reversal",
+                "description": desc,
+                "fn": lambda g: -g["close"].pct_change(n),
             }
 
         for n in [1, 5, 10, 20]:
@@ -158,8 +171,9 @@ class Alpha158FactorEngine:
         # RSI
         for n in [6, 14, 24]:
             self._factors[f"rsi_{n}"] = {
-                "category": "reversal", "description": f"{n}日RSI",
-                "fn": lambda g: self._compute_rsi(g["close"], n)
+                "category": "reversal",
+                "description": f"{n}日RSI",
+                "fn": lambda g: self._compute_rsi(g["close"], n),
             }
 
         # ── 波动率因子 ──
@@ -167,21 +181,24 @@ class Alpha158FactorEngine:
             name = f"volatility_{n}d"
             desc = f"{n}日波动率: ret_1d rolling std"
             self._factors[name] = {
-                "category": "volatility", "description": desc,
-                "fn": lambda g: g["close"].pct_change().rolling(n).std()
+                "category": "volatility",
+                "description": desc,
+                "fn": lambda g: g["close"].pct_change().rolling(n).std(),
             }
 
         for n in [5, 10, 20, 60]:
             vol(n)
 
         self._factors["atr_14"] = {
-            "category": "volatility", "description": "14日ATR",
-            "fn": lambda g: self._compute_atr(g, 14)
+            "category": "volatility",
+            "description": "14日ATR",
+            "fn": lambda g: self._compute_atr(g, 14),
         }
 
         self._factors["hl_ratio_20d"] = {
-            "category": "volatility", "description": "20日高低价差比: mean((high-low)/close)",
-            "fn": lambda g: ((g["high"] - g["low"]) / g["close"]).rolling(20).mean()
+            "category": "volatility",
+            "description": "20日高低价差比: mean((high-low)/close)",
+            "fn": lambda g: ((g["high"] - g["low"]) / g["close"]).rolling(20).mean(),
         }
 
         # ── 成交量因子 ──
@@ -189,8 +206,9 @@ class Alpha158FactorEngine:
             name = f"volume_ratio_{n}d"
             desc = f"{n}日量比: volume / volume_ma{n}"
             self._factors[name] = {
-                "category": "volume", "description": desc,
-                "fn": lambda g: g["volume"] / g["volume"].rolling(n).mean()
+                "category": "volume",
+                "description": desc,
+                "fn": lambda g: g["volume"] / g["volume"].rolling(n).mean(),
             }
 
         for n in [5, 20]:
@@ -200,8 +218,9 @@ class Alpha158FactorEngine:
             name = f"volume_trend_{n}d"
             desc = f"{n}日成交量趋势: pct_change(volume_ma{n})"
             self._factors[name] = {
-                "category": "volume", "description": desc,
-                "fn": lambda g: g["volume"].rolling(n).mean().pct_change(n)
+                "category": "volume",
+                "description": desc,
+                "fn": lambda g: g["volume"].rolling(n).mean().pct_change(n),
             }
 
         for n in [5, 20]:
@@ -211,8 +230,9 @@ class Alpha158FactorEngine:
             name = f"turnover_{n}d"
             desc = f"{n}日平均换手率"
             self._factors[name] = {
-                "category": "volume", "description": desc,
-                "fn": lambda g: g.get("turnover_rate", g["volume"]).rolling(n).mean()
+                "category": "volume",
+                "description": desc,
+                "fn": lambda g: g.get("turnover_rate", g["volume"]).rolling(n).mean(),
             }
 
         for n in [5, 20]:
@@ -223,7 +243,7 @@ class Alpha158FactorEngine:
             self._factors[name] = {
                 "category": "technical",
                 "description": "布林带指标",
-                "fn": lambda g: func(*self._compute_bb(g["close"], 20, 2))
+                "fn": lambda g: func(*self._compute_bb(g["close"], 20, 2)),
             }
 
         bb("bb_width", lambda w, p: w)
@@ -231,12 +251,13 @@ class Alpha158FactorEngine:
 
         def kdj(which):
             self._factors[f"kdj_{which}"] = {
-                "category": "technical", "description": f"KDJ {which.upper()}值",
+                "category": "technical",
+                "description": f"KDJ {which.upper()}值",
                 "fn": lambda g: {
                     "k": lambda g: self._compute_kdj(g)[0],
                     "d": lambda g: self._compute_kdj(g)[1],
                     "j": lambda g: self._compute_kdj(g)[2],
-                }[which](g)
+                }[which](g),
             }
 
         for which in ["k", "d", "j"]:
@@ -247,44 +268,55 @@ class Alpha158FactorEngine:
             name = f"money_flow_{n}d"
             desc = f"{n}日资金流向: sum(ret * volume)"
             self._factors[name] = {
-                "category": "money_flow", "description": desc,
-                "fn": lambda g: (g["close"].pct_change() * g["volume"]).rolling(n).sum()
+                "category": "money_flow",
+                "description": desc,
+                "fn": lambda g: (g["close"].pct_change() * g["volume"]).rolling(n).sum(),
             }
 
         for n in [5, 20]:
             mf(n)
 
         self._factors["cmf_20d"] = {
-            "category": "money_flow", "description": "20日Chaikin资金流向",
-            "fn": lambda g: self._compute_cmf(g, 20)
+            "category": "money_flow",
+            "description": "20日Chaikin资金流向",
+            "fn": lambda g: self._compute_cmf(g, 20),
         }
 
         self._factors["obv_change_20d"] = {
-            "category": "money_flow", "description": "20日OBV变化率",
-            "fn": lambda g: self._compute_obv(g).pct_change(20)
+            "category": "money_flow",
+            "description": "20日OBV变化率",
+            "fn": lambda g: self._compute_obv(g).pct_change(20),
         }
 
         # ── 通用 ──
         self._factors["lncap"] = {
-            "category": "momentum", "description": "对数市值",
-            "fn": lambda g: np.log(g.get("amount", g["volume"]) / g.get("turnover_rate", pd.Series(1, index=g.index)).replace(0, np.nan) * 100)
+            "category": "momentum",
+            "description": "对数市值",
+            "fn": lambda g: np.log(
+                g.get("amount", g["volume"])
+                / g.get("turnover_rate", pd.Series(1, index=g.index)).replace(0, np.nan)
+                * 100
+            ),
         }
 
         # ── 日内 ──
         self._factors["intraday_range"] = {
-            "category": "volatility", "description": "日内振幅: (high - low) / open",
-            "fn": lambda g: (g["high"] - g["low"]) / g["open"]
+            "category": "volatility",
+            "description": "日内振幅: (high - low) / open",
+            "fn": lambda g: (g["high"] - g["low"]) / g["open"],
         }
 
         self._factors["intraday_return"] = {
-            "category": "momentum", "description": "日内收益: (close - open) / open",
-            "fn": lambda g: (g["close"] - g["open"]) / g["open"]
+            "category": "momentum",
+            "description": "日内收益: (close - open) / open",
+            "fn": lambda g: (g["close"] - g["open"]) / g["open"],
         }
 
         # ── 复合 ──
         self._factors["volume_price_corr_20d"] = {
-            "category": "volume", "description": "20日量价相关性",
-            "fn": lambda g: g["volume"].rolling(20).corr(g["close"])
+            "category": "volume",
+            "description": "20日量价相关性",
+            "fn": lambda g: g["volume"].rolling(20).corr(g["close"]),
         }
 
     def list_factors(self) -> List[dict]:
@@ -308,7 +340,7 @@ class Alpha158FactorEngine:
     def compute(
         self,
         data: pd.DataFrame,
-        factor_names: Optional[List[str]] = None,
+        factor_names: List[str] | None = None,
     ) -> pd.DataFrame:
         """计算指定因子集合"""
         if factor_names is None:
@@ -324,7 +356,7 @@ class Alpha158FactorEngine:
             fn = self._factors[name]["fn"]
             vals = pd.Series(index=data.index, dtype=float)
 
-            for code, group in data.groupby("code"):
+            for _code, group in data.groupby("code"):
                 group = group.sort_values("date")
                 try:
                     factor_vals = fn(group)

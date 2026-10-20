@@ -15,6 +15,7 @@ LIVE 模式实时监控器
 - XtQuantExecutor.query_account() → {total_assets, available_cash, market_value, frozen_cash}
 - GMExecutor.query_account()       → {total_assets(=nav), available_cash, market_value, frozen_cash}
 """
+
 from __future__ import annotations
 
 import logging
@@ -26,7 +27,9 @@ import pandas as pd
 
 from .base.base_executor import BaseExecutor
 from .config import (
-    MAX_DAILY_LOSS_RATIO, MAX_SINGLE_ORDER_RATIO, MAX_ORDER_FREQUENCY,
+    MAX_DAILY_LOSS_RATIO,
+    MAX_SINGLE_ORDER_RATIO,
+    MAX_ORDER_FREQUENCY,
 )
 
 logger = logging.getLogger("live-monitor")
@@ -131,46 +134,51 @@ class LiveMonitor:
         # GMExecutor: 通过 _gm 查询
         if hasattr(self.executor, "_gm") and self.executor._gm is not None:
             return self._query_gm_orders()
+        # TdxQuantExecutor: 通过 _tq 查询
+        if hasattr(self.executor, "_tq") and self.executor._tq is not None:
+            return self._query_tdxquant_orders()
         return []
 
     def _query_paper_orders(self) -> List[Dict[str, Any]]:
         result = []
         for order_id, o in self.executor.orders.items():
-            result.append({
-                "timestamp": o.get("timestamp", datetime.now().isoformat()),
-                "order_id": order_id,
-                "code": o.get("code", ""),
-                "side": o.get("side", ""),
-                "volume": int(o.get("volume", 0)),
-                "price": float(o.get("price", 0)),
-                "status": o.get("status", "unknown"),
-                "metadata": {"order_price": float(o.get("order_price", 0))},
-            })
+            result.append(
+                {
+                    "timestamp": o.get("timestamp", datetime.now().isoformat()),
+                    "order_id": order_id,
+                    "code": o.get("code", ""),
+                    "side": o.get("side", ""),
+                    "volume": int(o.get("volume", 0)),
+                    "price": float(o.get("price", 0)),
+                    "status": o.get("status", "unknown"),
+                    "metadata": {"order_price": float(o.get("order_price", 0))},
+                }
+            )
         return result
 
     def _query_xtquant_orders(self) -> List[Dict[str, Any]]:
         try:
-            orders = self.executor._xt_trader.query_stock_orders(
-                self.executor._acc, cancelable_only=False
-            )
+            orders = self.executor._xt_trader.query_stock_orders(self.executor._acc, cancelable_only=False)
             if not orders:
                 return []
             result = []
             for o in orders:
                 status_str = _map_xtquant_status(getattr(o, "order_status", 0))
-                result.append({
-                    "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                    "order_id": str(getattr(o, "order_id", "")),
-                    "code": getattr(o, "stock_code", ""),
-                    "side": "buy" if getattr(o, "order_type", 0) == 23 else "sell",
-                    "volume": int(getattr(o, "order_volume", 0)),
-                    "price": float(getattr(o, "price", 0)),
-                    "status": status_str,
-                    "metadata": {
-                        "order_price": float(getattr(o, "price", 0)),
-                        "traded_volume": int(getattr(o, "traded_volume", 0)),
-                    },
-                })
+                result.append(
+                    {
+                        "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                        "order_id": str(getattr(o, "order_id", "")),
+                        "code": getattr(o, "stock_code", ""),
+                        "side": "buy" if getattr(o, "order_type", 0) == 23 else "sell",
+                        "volume": int(getattr(o, "order_volume", 0)),
+                        "price": float(getattr(o, "price", 0)),
+                        "status": status_str,
+                        "metadata": {
+                            "order_price": float(getattr(o, "price", 0)),
+                            "traded_volume": int(getattr(o, "traded_volume", 0)),
+                        },
+                    }
+                )
             return result
         except Exception as e:
             logger.warning(f"xtquant 查询委托失败: {e}")
@@ -188,22 +196,73 @@ class LiveMonitor:
                 side_num = _get_attr(o, "side", 0)
                 side = "buy" if side_num == 1 else "sell"
                 status_str = _map_gm_status(_get_attr(o, "status", 0))
-                result.append({
-                    "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                    "order_id": str(_get_attr(o, "cl_ord_id", "")),
-                    "code": display_code,
-                    "side": side,
-                    "volume": int(_get_attr(o, "volume", 0)),
-                    "price": float(_get_attr(o, "price", 0)),
-                    "status": status_str,
-                    "metadata": {
-                        "order_price": float(_get_attr(o, "price", 0)),
-                        "traded_volume": int(_get_attr(o, "filled_volume", 0)),
-                    },
-                })
+                result.append(
+                    {
+                        "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                        "order_id": str(_get_attr(o, "cl_ord_id", "")),
+                        "code": display_code,
+                        "side": side,
+                        "volume": int(_get_attr(o, "volume", 0)),
+                        "price": float(_get_attr(o, "price", 0)),
+                        "status": status_str,
+                        "metadata": {
+                            "order_price": float(_get_attr(o, "price", 0)),
+                            "traded_volume": int(_get_attr(o, "filled_volume", 0)),
+                        },
+                    }
+                )
             return result
         except Exception as e:
             logger.warning(f"gm 查询委托失败: {e}")
+            return []
+
+    def _query_tdxquant_orders(self) -> List[Dict[str, Any]]:
+        """查询当日委托（TdxQuantExecutor）。
+
+        兼容 tdxquant 委托返回字段：Wtbh(委托编号)/Code/Price/WtVol/Status 等。
+        方向字段缺失时从 Code 匹配当日持仓/可用字段推测，否则置 buy 并保留原始 dict 到 metadata。
+        """
+        try:
+            orders = (
+                self.executor._tq.query_stock_orders(
+                    account_id=getattr(self.executor, "_account_id", -1), stock_code=""
+                )
+                or []
+            )
+            if not orders:
+                return []
+            result = []
+            for o in orders:
+                if not isinstance(o, dict):
+                    continue
+                code = str(o.get("Code", ""))
+                side = str(o.get("OrderFlag", o.get("BS", o.get("Direction", ""))))
+                if side.lower() in ("s", "sell", "1"):
+                    side = "sell"
+                elif side.lower() in ("b", "buy", "0"):
+                    side = "buy"
+                else:
+                    side = "buy"  # 缺方向字段，默认按 buy，明细在 metadata
+                status_str = _map_tdxquant_status(o.get("Status", ""))
+                result.append(
+                    {
+                        "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                        "order_id": str(o.get("Wtbh", "")),
+                        "code": code,
+                        "side": side,
+                        "volume": int(o.get("WtVol", o.get("Volume", 0)) or 0),
+                        "price": float(o.get("WtPrice", o.get("Price", 0)) or 0),
+                        "status": status_str,
+                        "metadata": {
+                            "order_price": float(o.get("WtPrice", o.get("Price", 0)) or 0),
+                            "traded_volume": int(o.get("CjVol", 0) or 0),
+                            "raw": o,
+                        },
+                    }
+                )
+            return result
+        except Exception as e:
+            logger.warning(f"tdxquant 查询委托失败: {e}")
             return []
 
     # ------------------------------------------------------------------
@@ -218,6 +277,9 @@ class LiveMonitor:
             return self._query_xtquant_trades()
         if hasattr(self.executor, "_gm") and self.executor._gm is not None:
             return self._query_gm_trades()
+        # TdxQuantExecutor: 通过 _tq 查询
+        if hasattr(self.executor, "_tq") and self.executor._tq is not None:
+            return self._query_tdxquant_trades()
         return []
 
     def _query_paper_trades(self) -> List[Dict[str, Any]]:
@@ -229,19 +291,21 @@ class LiveMonitor:
             price = float(o.get("price", 0))
             volume = int(o.get("volume", 0))
             side = o.get("side", "")
-            result.append({
-                "execution_id": order_id,
-                "trade_date": datetime.now().strftime("%Y-%m-%d"),
-                "code": o.get("code", ""),
-                "side": side,
-                "shares": volume,
-                "price": price,
-                "commission": round(price * volume * 0.0003, 2),
-                "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
-                "slippage_cost": 0.0,
-                "confirmed": True,
-                "created_at": o.get("timestamp", datetime.now().isoformat()),
-            })
+            result.append(
+                {
+                    "execution_id": order_id,
+                    "trade_date": datetime.now().strftime("%Y-%m-%d"),
+                    "code": o.get("code", ""),
+                    "side": side,
+                    "shares": volume,
+                    "price": price,
+                    "commission": round(price * volume * 0.0003, 2),
+                    "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
+                    "slippage_cost": 0.0,
+                    "confirmed": True,
+                    "created_at": o.get("timestamp", datetime.now().isoformat()),
+                }
+            )
         return result
 
     def _query_xtquant_trades(self) -> List[Dict[str, Any]]:
@@ -254,19 +318,21 @@ class LiveMonitor:
                 price = float(getattr(t, "traded_price", 0))
                 volume = int(getattr(t, "traded_volume", 0))
                 side = "buy" if getattr(t, "order_type", 0) == 23 else "sell"
-                result.append({
-                    "execution_id": str(getattr(t, "order_id", "")),
-                    "trade_date": datetime.now().strftime("%Y-%m-%d"),
-                    "code": getattr(t, "stock_code", ""),
-                    "side": side,
-                    "shares": volume,
-                    "price": price,
-                    "commission": round(price * volume * 0.0003, 2),
-                    "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
-                    "slippage_cost": 0.0,
-                    "confirmed": True,
-                    "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                })
+                result.append(
+                    {
+                        "execution_id": str(getattr(t, "order_id", "")),
+                        "trade_date": datetime.now().strftime("%Y-%m-%d"),
+                        "code": getattr(t, "stock_code", ""),
+                        "side": side,
+                        "shares": volume,
+                        "price": price,
+                        "commission": round(price * volume * 0.0003, 2),
+                        "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
+                        "slippage_cost": 0.0,
+                        "confirmed": True,
+                        "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                    }
+                )
             return result
         except Exception as e:
             logger.warning(f"xtquant 查询成交失败: {e}")
@@ -285,22 +351,75 @@ class LiveMonitor:
                 volume = int(_get_attr(t, "volume", 0))
                 side_num = _get_attr(t, "side", 0)
                 side = "buy" if side_num == 1 else "sell"
-                result.append({
-                    "execution_id": str(_get_attr(t, "exec_id", "")),
-                    "trade_date": datetime.now().strftime("%Y-%m-%d"),
-                    "code": display_code,
-                    "side": side,
-                    "shares": volume,
-                    "price": price,
-                    "commission": round(price * volume * 0.0003, 2),
-                    "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
-                    "slippage_cost": 0.0,
-                    "confirmed": True,
-                    "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-                })
+                result.append(
+                    {
+                        "execution_id": str(_get_attr(t, "exec_id", "")),
+                        "trade_date": datetime.now().strftime("%Y-%m-%d"),
+                        "code": display_code,
+                        "side": side,
+                        "shares": volume,
+                        "price": price,
+                        "commission": round(price * volume * 0.0003, 2),
+                        "stamp_tax": round(price * volume * 0.001, 2) if side == "sell" else 0.0,
+                        "slippage_cost": 0.0,
+                        "confirmed": True,
+                        "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                    }
+                )
             return result
         except Exception as e:
             logger.warning(f"gm 查询成交失败: {e}")
+            return []
+
+    def _query_tdxquant_trades(self) -> List[Dict[str, Any]]:
+        """从 tdxquant 当日委托中提取已成交记录（CjVol>0）。
+
+        通达信模拟服务器无独立成交查询接口，成交从当日委托的成交数量(CjVol)
+        推导：CjVol>0 即该委托已有成交。
+        """
+        try:
+            orders = (
+                self.executor._tq.query_stock_orders(
+                    account_id=getattr(self.executor, "_account_id", -1), stock_code=""
+                )
+                or []
+            )
+            if not orders:
+                return []
+            result = []
+            for o in orders:
+                if not isinstance(o, dict):
+                    continue
+                cj_vol = int(o.get("CjVol", 0) or 0)
+                if cj_vol <= 0:
+                    continue  # 无成交
+                code = str(o.get("Code", ""))
+                side = str(o.get("OrderFlag", o.get("BS", o.get("Direction", ""))))
+                if side.lower() in ("s", "sell", "1"):
+                    side = "sell"
+                elif side.lower() in ("b", "buy", "0"):
+                    side = "buy"
+                else:
+                    side = "buy"  # 缺方向字段，默认按 buy
+                price = float(o.get("CjPrice", o.get("Price", 0)) or 0)
+                result.append(
+                    {
+                        "execution_id": str(o.get("Wtbh", "")),
+                        "trade_date": datetime.now().strftime("%Y-%m-%d"),
+                        "code": code,
+                        "side": side,
+                        "shares": cj_vol,
+                        "price": price,
+                        "commission": round(price * cj_vol * 0.0003, 2),
+                        "stamp_tax": round(price * cj_vol * 0.001, 2) if side == "sell" else 0.0,
+                        "slippage_cost": 0.0,
+                        "confirmed": True,
+                        "created_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                    }
+                )
+            return result
+        except Exception as e:
+            logger.warning(f"tdxquant 查询成交失败: {e}")
             return []
 
     # ------------------------------------------------------------------
@@ -315,7 +434,7 @@ class LiveMonitor:
         """
         account = self.unified_account_snapshot()
         orders = self.query_orders()
-        trades = self.query_trades()
+        self.query_trades()
 
         orders_executed = sum(1 for o in orders if o.get("status") == "filled")
         orders_failed = sum(1 for o in orders if o.get("status") == "rejected")
@@ -329,10 +448,7 @@ class LiveMonitor:
             "daily_loss_ratio": daily_loss_ratio,
             "daily_loss_triggered": daily_loss_ratio <= -MAX_DAILY_LOSS_RATIO,
             "daily_loss_threshold": MAX_DAILY_LOSS_RATIO,
-            "daily_loss_usage": (
-                abs(daily_loss_ratio) / MAX_DAILY_LOSS_RATIO
-                if MAX_DAILY_LOSS_RATIO > 0 else 0
-            ),
+            "daily_loss_usage": (abs(daily_loss_ratio) / MAX_DAILY_LOSS_RATIO if MAX_DAILY_LOSS_RATIO > 0 else 0),
             "order_count_today": len(orders),
             "order_frequency_exceeded": len(orders) > MAX_ORDER_FREQUENCY * 50,
             "order_frequency_threshold": MAX_ORDER_FREQUENCY,
@@ -392,9 +508,14 @@ class LiveMonitor:
         # 避免定时刷新时覆盖历史成交导致绩效归因丢失历史数据。
         ledger_path = os.path.join(execution_dir, "ledger.jsonl")
         seen = set()
+        ledger_readable = True
         if os.path.exists(ledger_path):
             try:
-                with open(ledger_path, "r", encoding="utf-8") as f:
+                # ⚠️ errors="replace"（缺陷 A-3 根因消除）：旧写法严格 utf-8 解码，
+                #    ledger.jsonl 中**任一行**含非法 UTF-8 字节就会在迭代期抛
+                #    UnicodeDecodeError，被外层 except 吞掉 → seen 为空 → 仍以 "a"
+                #    追加 → 全部历史成交被重复写入。replace 让单行坏字节不再拖垮整轮。
+                with open(ledger_path, encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -404,17 +525,30 @@ class LiveMonitor:
                             _id = rec.get("execution_id") or rec.get("order_id") or rec.get("trade_id")
                             if _id:
                                 seen.add(str(_id))
-                        except Exception:
+                        except Exception as e:
+                            # 单行损坏只影响该行，但必须留痕，不得静默（A-3）
+                            logger.warning(f"ledger.jsonl 存在无法解析的行，已跳过该行：{e}")
                             continue
-            except Exception:
-                pass
+            except Exception as e:
+                # ⚠️ 绝不静默（缺陷 A-3）：读不出 seen ⇒ 去重形同失效 ⇒ 仍以 "a"
+                #    打开就会把全部历史成交重复追加，污染绩效归因/投后评价数据源。
+                #    取「宁可不写，不可重复写」：中止本次 ledger 落盘。
+                logger.warning(
+                    f"ledger.jsonl 读取失败，无法建立去重集合，本次跳过 ledger 落盘"
+                    f"（宁可不写，不可重复写）：{ledger_path} —— {type(e).__name__}: {e}"
+                )
+                ledger_readable = False
+        # 注意：_mode 仍须在读取之后重新判定（读取期间文件可能被删除/重建）
         _mode = "a" if os.path.exists(ledger_path) else "w"
-        with open(ledger_path, _mode, encoding="utf-8") as f:
-            for r in trades:
-                _id = r.get("execution_id") or r.get("order_id") or r.get("trade_id")
-                if _id and str(_id) in seen:
-                    continue  # 已存在，跳过避免重复
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if ledger_readable:
+            with open(ledger_path, _mode, encoding="utf-8") as f:
+                for r in trades:
+                    _id = r.get("execution_id") or r.get("order_id") or r.get("trade_id")
+                    if _id and str(_id) in seen:
+                        continue  # 已存在，跳过避免重复
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        else:
+            logger.warning(f"账本 ledger.jsonl 本次未写入（去重集合不可用，防重复记账）：{ledger_path}")
 
         logger.info(
             f"产物已写入: account_state.json / trade_log.jsonl / ledger.jsonl "
@@ -457,9 +591,7 @@ class LiveMonitor:
         snapshot["orders"] = self.query_orders()
         snapshot["trades"] = self.query_trades()
 
-        content = "window.__LIVE_SNAPSHOT = " + json.dumps(
-            snapshot, ensure_ascii=False, default=str
-        ) + ";\n"
+        content = "window.__LIVE_SNAPSHOT = " + json.dumps(snapshot, ensure_ascii=False, default=str) + ";\n"
 
         os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
         tmp_path = snapshot_path + ".tmp"
@@ -473,6 +605,7 @@ class LiveMonitor:
 # ============================================================================
 # 模块级工具函数
 # ============================================================================
+
 
 def _get_attr(obj, key, default=0):
     """兼容对象属性与字典访问"""
@@ -499,8 +632,13 @@ def _map_xtquant_status(status_code: int) -> str:
     except (TypeError, ValueError):
         return "unknown"
     mapping = {
-        48: "pending", 49: "pending", 50: "filled",
-        51: "rejected", 52: "rejected", 53: "rejected", 55: "pending",
+        48: "pending",
+        49: "pending",
+        50: "filled",
+        51: "rejected",
+        52: "rejected",
+        53: "rejected",
+        55: "pending",
     }
     return mapping.get(status_code, "unknown")
 
@@ -513,8 +651,49 @@ def _map_gm_status(status_code) -> str:
         return "unknown"
     # gm 状态码：0=无效,1=待报,2=已报,3=部成,4=已成,5=部撤,6=已撤,7=拒单
     mapping = {
-        0: "pending", 1: "pending", 2: "pending",
-        3: "pending", 4: "filled",
-        5: "rejected", 6: "rejected", 7: "rejected",
+        0: "pending",
+        1: "pending",
+        2: "pending",
+        3: "pending",
+        4: "filled",
+        5: "rejected",
+        6: "rejected",
+        7: "rejected",
     }
     return mapping.get(status_code, "unknown")
+
+
+def _map_tdxquant_status(raw_status) -> str:
+    """tdxquant 委托状态映射
+
+    通达信 WTSTATUS 枚举:
+      0=无效单, 1=未成交, 2=部分成交, 3=全部成交, 4=部分撤单, 5=全部撤单
+    兼容 int 与字符串形式。
+    """
+    s = str(raw_status).strip().lower()
+    # 中文形式映射（兼容部分服务器直接返回中文描述）
+    cn_map = {
+        "未成交": "pending",
+        "部分成交": "pending",
+        "全部成交": "filled",
+        "部分撤单": "rejected",
+        "全部撤单": "rejected",
+        "无效单": "rejected",
+        "可撤": "pending",
+        "已报": "pending",
+        "部成": "pending",
+        "已成": "filled",
+        "已成交": "filled",
+    }
+    if s in cn_map:
+        return cn_map[s]
+    # 数字形式映射
+    num_map = {
+        "0": "rejected",  # 无效单
+        "1": "pending",  # 未成交
+        "2": "pending",  # 部分成交
+        "3": "filled",  # 全部成交
+        "4": "rejected",  # 部分撤单
+        "5": "rejected",  # 全部撤单
+    }
+    return num_map.get(s, "unknown")

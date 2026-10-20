@@ -1,6 +1,7 @@
 """
 组合优化专属配置
 """
+
 import os
 
 _WORK_DIR = os.environ.get("QUANT_WORK_DIR", "./workspace")

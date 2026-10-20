@@ -10,16 +10,19 @@
 数据来源：通过 cross_engine_adapter 从 DATA 产物重算（薄包装动态加载）。
 数据缺失容错：上游不可用时返回占位符，不阻塞报告生成。
 """
+
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Dict
 
 import numpy as np
 import pandas as pd
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+
+from scripts.plotly_inline import fig_to_html
 
 logger = logging.getLogger("reports-engine.portfolio_charts_p1p2")
 
@@ -49,7 +52,8 @@ def make_risk_contribution_chart(
 
     # 柱状图 + 散点图（双子图）
     fig = make_subplots(
-        rows=1, cols=2,
+        rows=1,
+        cols=2,
         subplot_titles=("风险贡献占比", "风险贡献 vs 权重"),
         horizontal_spacing=0.15,
     )
@@ -64,7 +68,8 @@ def make_risk_contribution_chart(
             textposition="outside",
             name="风险贡献",
         ),
-        row=1, col=1,
+        row=1,
+        col=1,
     )
     fig.update_xaxes(title_text="标的", row=1, col=1)
     fig.update_yaxes(title_text="风险贡献占比 (%)", row=1, col=1)
@@ -82,33 +87,40 @@ def make_risk_contribution_chart(
             textposition="top center",
             name="资产",
         ),
-        row=1, col=2,
+        row=1,
+        col=2,
     )
     fig.update_xaxes(title_text="权重占比 (%)", row=1, col=2)
     fig.update_yaxes(title_text="风险贡献占比 (%)", row=1, col=2)
 
     fig.update_layout(
-        height=400, template=chart_theme, showlegend=False,
+        height=400,
+        template=chart_theme,
+        showlegend=False,
         title_text="风险贡献分解",
     )
 
-    chart_html = fig.to_html(full_html=False, include_plotlyjs="cdn")
+    chart_html = fig_to_html(fig)
 
     # 风险集中度：前3大持仓风险贡献占比
     top3_rc = float(rc.nlargest(3).sum())
     concentration_ring = render_ring_chart(
-        value=top3_rc, threshold=1.0,
-        label=f"{top3_rc * 100:.1f}%", sublabel="前3集中度",
+        value=top3_rc,
+        threshold=1.0,
+        label=f"{top3_rc * 100:.1f}%",
+        sublabel="前3集中度",
         color_override="#ef4444" if top3_rc > 0.5 else "#10b981",
     )
 
     # 分散化比率：1 - HHI
     w_arr = np.array(list(weights.values()))
-    hhi = float((w_arr ** 2).sum())
+    hhi = float((w_arr**2).sum())
     diversification = max(0, 1 - hhi)
     div_ring = render_ring_chart(
-        value=diversification, threshold=1.0,
-        label=f"{diversification * 100:.1f}%", sublabel="分散化比率",
+        value=diversification,
+        threshold=1.0,
+        label=f"{diversification * 100:.1f}%",
+        sublabel="分散化比率",
         color_override="#10b981" if diversification > 0.5 else "#f59e0b",
     )
 
@@ -116,7 +128,7 @@ def make_risk_contribution_chart(
         f'<div style="display:flex;gap:24px;justify-content:center;margin-top:16px;">'
         f'<div style="text-align:center;">{concentration_ring}</div>'
         f'<div style="text-align:center;">{div_ring}</div>'
-        f'</div>'
+        f"</div>"
     )
 
     return chart_html + rings_html
@@ -147,23 +159,31 @@ def make_efficient_frontier_chart(
     fig = go.Figure()
 
     # 采样点散点
-    mask_no_label = ~points_df.index.isin(points_df[points_df.get("label", "") != ""].index)
-    if "label" in points_df.columns:
-        scatter_df = points_df[points_df["label"] == ""]
-    else:
-        scatter_df = points_df
+    ~points_df.index.isin(points_df[points_df.get("label", "") != ""].index)
+    scatter_df = points_df[points_df["label"] == ""] if "label" in points_df.columns else points_df
 
     if not scatter_df.empty:
-        fig.add_trace(go.Scatter(
-            x=scatter_df["volatility"] * 100,
-            y=scatter_df["return"] * 100,
-            mode="markers",
-            marker=dict(size=5, color=scatter_df["sharpe"], colorscale="Viridis", showscale=True,
-                        colorbar=dict(title="Sharpe")),
-            name="模拟组合",
-            hovertext=[f"波动率: {v * 100:.2f}%<br>收益: {r * 100:.2f}%<br>Sharpe: {s:.3f}"
-                       for v, r, s in zip(scatter_df["volatility"], scatter_df["return"], scatter_df["sharpe"])],
-        ))
+        fig.add_trace(
+            go.Scatter(
+                x=scatter_df["volatility"] * 100,
+                y=scatter_df["return"] * 100,
+                mode="markers",
+                marker=dict(
+                    size=5,
+                    color=scatter_df["sharpe"],
+                    colorscale="Viridis",
+                    showscale=True,
+                    colorbar=dict(title="Sharpe"),
+                ),
+                name="模拟组合",
+                hovertext=[
+                    f"波动率: {v * 100:.2f}%<br>收益: {r * 100:.2f}%<br>Sharpe: {s:.3f}"
+                    for v, r, s in zip(
+                        scatter_df["volatility"], scatter_df["return"], scatter_df["sharpe"], strict=False
+                    )
+                ],
+            )
+        )
 
     # 关键点标记
     if "label" in points_df.columns:
@@ -177,16 +197,18 @@ def make_efficient_frontier_chart(
         for _, row in labeled.iterrows():
             label = row["label"]
             symbol, color, size = marker_config.get(label, ("circle", "#6b7280", 10))
-            fig.add_trace(go.Scatter(
-                x=[row["volatility"] * 100],
-                y=[row["return"] * 100],
-                mode="markers+text",
-                marker=dict(symbol=symbol, size=size, color=color),
-                text=[label],
-                textposition="top center",
-                name=label,
-                showlegend=False,
-            ))
+            fig.add_trace(
+                go.Scatter(
+                    x=[row["volatility"] * 100],
+                    y=[row["return"] * 100],
+                    mode="markers+text",
+                    marker=dict(symbol=symbol, size=size, color=color),
+                    text=[label],
+                    textposition="top center",
+                    name=label,
+                    showlegend=False,
+                )
+            )
 
     fig.update_layout(
         title="有效前沿",
@@ -197,7 +219,7 @@ def make_efficient_frontier_chart(
         showlegend=True,
     )
 
-    return fig.to_html(full_html=False, include_plotlyjs="cdn")
+    return fig_to_html(fig)
 
 
 def make_covariance_heatmap(
@@ -213,7 +235,7 @@ def make_covariance_heatmap(
     if not weights or cov_matrix.empty:
         return '<div class="chart-placeholder">无协方差数据（需 DATA 产物重算）</div>'
 
-    codes = [c for c in weights.keys() if c in cov_matrix.index]
+    codes = [c for c in weights if c in cov_matrix.index]
     if not codes:
         return '<div class="chart-placeholder">协方差矩阵与权重不匹配</div>'
 
@@ -225,14 +247,17 @@ def make_covariance_heatmap(
         corr = sub_cov.values / np.outer(std, std)
     corr = np.nan_to_num(corr, nan=0.0)
 
-    fig = go.Figure(data=go.Heatmap(
-        z=corr,
-        x=codes,
-        y=codes,
-        colorscale=[[0, "#12a05c"], [0.5, "#ffffff"], [1, "#e02b2b"]],
-        zmin=-1, zmax=1,
-        hovertemplate="%{y} × %{x}<br>相关系数: %{z:.3f}<extra></extra>",
-    ))
+    fig = go.Figure(
+        data=go.Heatmap(
+            z=corr,
+            x=codes,
+            y=codes,
+            colorscale=[[0, "#12a05c"], [0.5, "#ffffff"], [1, "#e02b2b"]],
+            zmin=-1,
+            zmax=1,
+            hovertemplate="%{y} × %{x}<br>相关系数: %{z:.3f}<extra></extra>",
+        )
+    )
 
     fig.update_layout(
         title="持仓相关系数矩阵",
@@ -241,7 +266,7 @@ def make_covariance_heatmap(
         xaxis=dict(tickangle=-45),
     )
 
-    return fig.to_html(full_html=False, include_plotlyjs="cdn")
+    return fig_to_html(fig)
 
 
 def make_industry_deviation_chart(
@@ -266,8 +291,8 @@ def make_industry_deviation_chart(
         return '<div class="chart-placeholder">无行业数据（需 FACTOR 产物 industry 列）</div>'
 
     # 构造权重字典和基准字典
-    actual = dict(zip(ind_df["industry"], ind_df["actual_weight"]))
-    benchmark = dict(zip(ind_df["industry"], ind_df["benchmark_weight"]))
+    actual = dict(zip(ind_df["industry"], ind_df["actual_weight"], strict=False))
+    benchmark = dict(zip(ind_df["industry"], ind_df["benchmark_weight"], strict=False))
 
     svg = render_weight_deviation_bar(actual, benchmark=benchmark)
 
@@ -279,7 +304,7 @@ def make_industry_deviation_chart(
         alert_html = (
             f'<div style="background:#fee2e2;border-left:3px solid {COLORS["danger"]};'
             f'padding:10px 14px;border-radius:6px;margin-top:12px;font-size:13px;color:{COLORS["danger"]};">'
-            f'⚠ 行业偏差超限（阈值 ±{max_deviation * 100}%）: {over_text}</div>'
+            f"⚠ 行业偏差超限（阈值 ±{max_deviation * 100}%）: {over_text}</div>"
         )
 
     return svg + alert_html
@@ -310,7 +335,7 @@ def make_comparison_table_and_radar(
 
     # 对比表格
     dimensions = [
-        ("预期收益", "expected_return", True, True),   # (标签, key, 是否百分比, 越大越好)
+        ("预期收益", "expected_return", True, True),  # (标签, key, 是否百分比, 越大越好)
         ("波动率", "volatility", True, False),
         ("夏普比率", "sharpe_ratio", False, True),
         ("最大回撤", "max_drawdown", True, False),
@@ -332,8 +357,7 @@ def make_comparison_table_and_radar(
         diff_str = f"{diff * 100:+.2f}%" if is_pct else f"{diff:+.3f}"
         diff_cls = "positive" if diff >= 0 else "negative"
         table_rows += (
-            f'<tr><td>{label}</td><td>{eq_str}</td><td>{cur_str}</td>'
-            f'<td class="{diff_cls}">{diff_str}</td></tr>'
+            f'<tr><td>{label}</td><td>{eq_str}</td><td>{cur_str}</td><td class="{diff_cls}">{diff_str}</td></tr>'
         )
 
     table_html = f"""
@@ -350,6 +374,7 @@ def make_comparison_table_and_radar(
 
     # 雷达图（归一化到 0-1）
     radar_dims = ["收益", "风险调整", "分散化", "低集中度", "低换手", "流动性"]
+
     # 简化：用已有指标映射
     def _norm(val, max_val, inverse=False):
         v = min(1, max(0, abs(val) / max_val)) if max_val > 0 else 0
@@ -373,20 +398,24 @@ def make_comparison_table_and_radar(
     ]
 
     fig = go.Figure()
-    fig.add_trace(go.Scatterpolar(
-        r=cur_radar + [cur_radar[0]],
-        theta=radar_dims + [radar_dims[0]],
-        fill="toself",
-        name="优化组合",
-        line=dict(color="#3b82f6"),
-    ))
-    fig.add_trace(go.Scatterpolar(
-        r=eq_radar + [eq_radar[0]],
-        theta=radar_dims + [radar_dims[0]],
-        fill="toself",
-        name="等权基准",
-        line=dict(color="#9ca3af"),
-    ))
+    fig.add_trace(
+        go.Scatterpolar(
+            r=cur_radar + [cur_radar[0]],
+            theta=radar_dims + [radar_dims[0]],
+            fill="toself",
+            name="优化组合",
+            line=dict(color="#3b82f6"),
+        )
+    )
+    fig.add_trace(
+        go.Scatterpolar(
+            r=eq_radar + [eq_radar[0]],
+            theta=radar_dims + [radar_dims[0]],
+            fill="toself",
+            name="等权基准",
+            line=dict(color="#9ca3af"),
+        )
+    )
     fig.update_layout(
         polar=dict(radialaxis=dict(visible=True, range=[0, 1])),
         height=400,
@@ -395,6 +424,6 @@ def make_comparison_table_and_radar(
         title="多维对比雷达图",
     )
 
-    radar_html = fig.to_html(full_html=False, include_plotlyjs="cdn")
+    radar_html = fig_to_html(fig)
 
     return table_html + radar_html

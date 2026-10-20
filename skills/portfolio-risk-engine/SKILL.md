@@ -1,50 +1,56 @@
 ---
 name: portfolio-risk-engine
-version: 1.1.0
-description: A股组合优化与风控引擎。基于 PyPortfolioOpt 进行组合权重优化（最大夏普、最小方差、分层风险平价 HRP、Black-Litterman、CVaR），支持A股特有约束（个股权重上限、换手率控制），内置 VaR/CVaR 风险度量，提供组合层面和个股层面的多层止损机制。默认使用最大夏普比率（max_sharpe）优化方法。
-author: quant-team
+description: A股组合优化与风控引擎。基于 PyPortfolioOpt 进行组合权重优化（最大夏普、最小方差、分层风险平价 HRP、Black-Litterman、CVaR），支持A股特有约束（个股权重上限、换手率控制），内置 VaR/CVaR 风险度量，提供组合层面和个股层面的多层止损机制。默认使用最大夏普比率（max_sharpe）优化方法。触发关键词：风险评估、组合优化、仓位计算。
 license: MIT
-tags:
-  - quant-trading
-  - A股
-  - portfolio-engine
-  - 组合优化
-  - 风控
-  - pypfopt
-dependencies:
-  - PyPortfolioOpt>=1.5.0
-  - pandas>=2.0.0
-  - numpy>=1.24.0
-  - scipy>=1.10.0
-  - cvxpy (可选，CVaR 优化后端)
-environment_variables:
-  - name: OPTIMIZATION_METHOD
-    description: 优化方法（max_sharpe / min_variance / risk_parity / hierarchical_risk_parity / hrp / black_litterman / cvar）
-    required: false
-    default: "max_sharpe"
-  - name: QUANT_WORK_DIR
-    description: 工作目录根路径
-    required: false
-    default: "./workspace"
-  - name: RISK_FREE_RATE
-    description: 无风险利率
-    required: false
-    default: "0.03"
-language: python
-python_version: "3.9+"
-entry_point: engine.py
-trigger_keywords:
-  - 组合优化
-  - 风控
-  - 仓位
-  - 权重
-  - 止损
-  - VaR
-  - CVaR
-  - 风险平价
-  - 优化
-  - 投资组合
-  - HRP
+metadata:
+  standard: anthropic-claude-skill
+  jingni:
+    version: "1.1.0"
+    category: 技术
+    author: quant-team
+    created: "2026-08-17"
+    tags:
+      - quant-trading
+      - A股
+      - portfolio-engine
+      - 组合优化
+      - 风控
+      - pypfopt
+    maturity: stable
+    pip_dependencies:
+      - PyPortfolioOpt>=1.5.0
+      - pandas>=2.0.0
+      - numpy>=1.24.0
+      - cvxpy (可选，CVaR 优化后端)
+    runtime:
+      language: python
+      python_version: "3.9+"
+      entry_point: engine.py
+      environment_variables:
+        - name: OPTIMIZATION_METHOD
+          description: 优化方法（max_sharpe / min_variance / risk_parity / hierarchical_risk_parity / hrp / black_litterman / cvar）
+          required: false
+          default: "max_sharpe"
+        - name: QUANT_WORK_DIR
+          description: 工作目录根路径
+          required: false
+          default: "./workspace"
+        - name: RISK_FREE_RATE
+          description: 无风险利率
+          required: false
+          default: "0.03"
+      trigger_keywords:
+        - 组合优化
+        - 风控
+        - 仓位
+        - 权重
+        - 止损
+        - VaR
+        - CVaR
+        - 风险平价
+        - 优化
+        - 投资组合
+        - HRP
 ---
 
 # portfolio-risk-engine

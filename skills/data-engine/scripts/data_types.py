@@ -10,6 +10,25 @@
   旧键 daily/financial/capital_flow/dragon_tiger/shareholder 全部保留，method_name 不变，管线零改动。
   新增 11 个 P0 叶子项元数据（basic_*/market_*/ref_*）：P1 定义元数据，P2 补齐取数实现
   （除 market_kline/market_realtime/financial_report 复用既有通道外，其余 8 项均经 westock CLI 实测落地）。
+
+   REQ-CITONG-RESUME 第二批迁移前置（2026-09-02）再补 7 项 westock 可覆盖 data_type（16 → 23）：
+   market_breadth / macro_yield_curve / macro_money_rate / macro_event / macro_economic /
+   fx_list / fx_kline。取数全部经 westock CLI 子进程通道（npx），零新依赖。
+   分类口径说明：宏观/外汇/全市场宽度均非个股维度，而 INSTRUMENT_TYPES 当前仅
+   stock/index/future/option 四枚举、无 macro/fx 取值，故统一登记为市场级 index；
+   扩展该枚举属分类体系调整，已作为 finding 上报（本轮不擅自改枚举）。
+
+   REQ-CITONG-RESUME 涨停池补数据（2026-09-02）再补 1 项（23 → 24）：market_limit_up_pool。
+   走 **akshare**（东财 zt_pool 五池：涨停/昨日涨停/强势/炸板/跌停），不占 westock 通道；
+   akshare 已在 requirements.txt（IC-031 默认免费链内置档位），零新依赖。
+
+   REQ-2026-1014 数据域扩展 v1.1 批次（2026-10-14）再补 5 项（24 → 29）：D3 ETF/基金域
+   4 项 + D4 行业/概念成分股 1 项。走 **akshare fund_* / stock_board_*（东财）** 与
+   **baostock query_daily_history_k_ETF**（ETF 快照降级源），零新 pip 依赖。
+   分类口径说明：基金/板块均非 stock 枚举维度，而 INSTRUMENT_TYPES 当前仅
+   stock/index/future/option 四枚举（同 REQ-CITONG-RESUME 宏观/外汇先例，扩展枚举属
+   分类体系调整不擅自改），统一登记为 index 市场级。
+
 """
 
 from dataclasses import dataclass, field
@@ -30,9 +49,7 @@ class DataTypeMeta:
     description: str  # 描述
     # —— 分类体系维度（2026-08-16 对齐行业标准，P1 先行落地）——
     group: str = "market"  # basic/market/financial/reference（数据分组）
-    instrument_types: List[str] = field(
-        default_factory=lambda: ["stock"]
-    )  # 适用标的类型：stock/index/future/option
+    instrument_types: List[str] = field(default_factory=lambda: ["stock"])  # 适用标的类型：stock/index/future/option
 
 
 # ── 行情周期维度（REQ-2026-08-15 行情全粒度接入）──────────────
@@ -93,7 +110,8 @@ INSTRUMENT_TYPES: set = {"stock", "index", "future", "option"}
 DATA_GROUPS: set = {"basic", "market", "financial", "reference"}
 
 
-# 所有数据类型注册
+# 所有数据类型注册（29 项：5 旧键 + 11 P0 叶子项 + 7 项 REQ-CITONG-RESUME 新增
+#                        + 1 项涨停池 + 5 项 REQ-2026-1014 数据域扩展）
 # 旧键（daily/financial/capital_flow/dragon_tiger/shareholder）保留，group 按 Jobs 口径归类。
 DATA_TYPES: Dict[str, DataTypeMeta] = {
     # ===================== 行情 market =====================
@@ -130,6 +148,18 @@ DATA_TYPES: Dict[str, DataTypeMeta] = {
         allow_synthetic=False,
         required=False,
         description="龙虎榜上榜明细",
+        group="reference",
+        instrument_types=["stock"],
+    ),
+    "dragon_tiger_detail": DataTypeMeta(
+        name="dragon_tiger_detail",
+        display_name="龙虎榜席位明细",
+        method_name="get_dragon_tiger_detail",
+        artifact_filename="dragon_tiger_detail.parquet",
+        artifact_key="DRAGON_TIGER_DETAIL",
+        allow_synthetic=False,
+        required=False,
+        description="龙虎榜单日逐席位明细（前五营业部名称+买卖金额；候选日按日线涨跌幅/换手/振幅启发式反推，2026-10-19 用户反馈 P2 增强）",
         group="reference",
         instrument_types=["stock"],
     ),
@@ -232,6 +262,24 @@ DATA_TYPES: Dict[str, DataTypeMeta] = {
         group="market",
         instrument_types=["stock", "index"],
     ),
+    # ===================== 涨停池 market（REQ-CITONG-RESUME 第二批，akshare）=====================
+    # 走 akshare（东财 zt_pool 五池）而非 westock：westock 无涨停池通道。
+    # 历史与题材两条能力边界见 adapters/akshare_adapter.get_limit_up_pool 文档字符串。
+    # 而 akshare 是 IC-031 默认免费链已内置档位（零新依赖）。
+    "market_limit_up_pool": DataTypeMeta(
+        name="market_limit_up_pool",
+        display_name="涨停池/打板情绪",
+        method_name="get_limit_up_pool",
+        artifact_filename="market_limit_up_pool.parquet",
+        artifact_key="MARKET_LIMIT_UP_POOL",
+        allow_synthetic=False,
+        required=False,
+        description="涨停/昨日涨停/强势/炸板/跌停 五池全市场快照（连板数·封板资金·炸板次数·封成比·炸板率，"
+        "akshare stock_zt_pool_em；无 symbol 维度，落 all.parquet）。"
+        "边界：历史仅约 2-3 周不可回测；无题材标签，仅申万行业",
+        group="market",
+        instrument_types=["index"],
+    ),
     # ===================== 财务扩展 financial（P0 叶子项）=====================
     "financial_report": DataTypeMeta(
         name="financial_report",
@@ -293,6 +341,179 @@ DATA_TYPES: Dict[str, DataTypeMeta] = {
         description="业绩预告（EPS 区间，westock calendar financial_report）",
         group="reference",
         instrument_types=["stock"],
+    ),
+    # ===================== 市场宽度 market（REQ-CITONG-RESUME：LittleStar S3 大盘画像）=====================
+    "market_breadth": DataTypeMeta(
+        name="market_breadth",
+        display_name="市场宽度/大盘画像",
+        method_name="get_market_breadth",
+        artifact_filename="market_breadth.parquet",
+        artifact_key="MARKET_BREADTH",
+        allow_synthetic=False,
+        required=False,
+        description="全市场涨跌/涨跌停/停牌家数 + 两市成交额（westock changedist + market-overview "
+        "--type updown,trade；无 symbol 维度，落 all.parquet）",
+        group="market",
+        instrument_types=["index"],
+    ),
+    # ===================== 宏观 reference（REQ-CITONG-RESUME：GY 主线）=====================
+    "macro_yield_curve": DataTypeMeta(
+        name="macro_yield_curve",
+        display_name="国债收益率曲线",
+        method_name="get_macro_yield_curve",
+        artifact_filename="macro_yield_curve.parquet",
+        artifact_key="MACRO_YIELD_CURVE",
+        allow_synthetic=False,
+        required=False,
+        description="中债国债收益率曲线（6M/1Y~30Y 各期限 YTM，westock macro indicator cn_yield_curve "
+        "--start/--end 年份区间；无 symbol 维度）",
+        group="reference",
+        instrument_types=["index"],
+    ),
+    "macro_money_rate": DataTypeMeta(
+        name="macro_money_rate",
+        display_name="货币市场利率",
+        method_name="get_macro_money_rate",
+        artifact_filename="macro_money_rate.parquet",
+        artifact_key="MACRO_MONEY_RATE",
+        allow_synthetic=False,
+        required=False,
+        description="货币市场资金成本（SHIBOR 各期限 + 银行间质押式回购 R/FR/FDR/GC，"
+        "westock macro indicator cn_fundcost --start/--end 年份区间；无 symbol 维度）",
+        group="reference",
+        instrument_types=["index"],
+    ),
+    "macro_event": DataTypeMeta(
+        name="macro_event",
+        display_name="宏观事件日历",
+        method_name="get_macro_event",
+        artifact_filename="macro_event.parquet",
+        artifact_key="MACRO_EVENT",
+        allow_synthetic=False,
+        required=False,
+        description="宏观事件与期限利差形态（cn_lpr/cn_caixin_pmi 为事件型 schema，cn_term_spread 为曲线形态快照；"
+        "westock macro indicator <短名> --date，独立分支解析；无 symbol 维度）",
+        group="reference",
+        instrument_types=["index"],
+    ),
+    "macro_economic": DataTypeMeta(
+        name="macro_economic",
+        display_name="宏观经济指标",
+        method_name="get_macro_economic",
+        artifact_filename="macro_economic.parquet",
+        artifact_key="MACRO_ECONOMIC",
+        allow_synthetic=False,
+        required=False,
+        description="宏观经济核心指标（cn_gdp 季度 / cn_cpi_ppi 月度 / cn_pmi 月度，"
+        "westock macro indicator <短名> --start/--end 年份区间；无 symbol 维度）",
+        group="reference",
+        instrument_types=["index"],
+    ),
+    # ===================== 外汇 fx（REQ-CITONG-RESUME）=====================
+    "fx_list": DataTypeMeta(
+        name="fx_list",
+        display_name="外汇品种清单",
+        method_name="get_forex_list",
+        artifact_filename="fx_list.parquet",
+        artifact_key="FOREX_LIST",
+        allow_synthetic=False,
+        required=False,
+        description="外汇品种清单（代码/名称，westock forex list；无 symbol 维度，落 all.parquet）",
+        group="basic",
+        instrument_types=["index"],
+    ),
+    "fx_kline": DataTypeMeta(
+        name="fx_kline",
+        display_name="外汇K线",
+        method_name="get_forex_kline",
+        artifact_filename="fx_kline.parquet",
+        artifact_key="FOREX_KLINE",
+        allow_synthetic=False,
+        required=False,
+        description="外汇 K 线（fx* 品种代码，仅支持 --limit 不支持 --start/--end，"
+        "复用 westock kline 通道；按 symbol 分文件缓存）",
+        group="market",
+        instrument_types=["index"],
+    ),
+    # ===================== D3 ETF/基金（REQ-2026-1014 v1.1 数据批次）=====================
+    # 走 akshare fund_*（东财/天天基金）为主源；fund_etf_list 另挂 baostock
+    # query_daily_history_k_ETF 降级源（date 语义=某日全市场 ETF 快照，introspect 实测）。
+    # 与 daily 的 ETF 兼容分支（akshare_adapter._is_etf_code）分工：那是「股票池混入
+    # ETF 代码」的兼容路径；本组是显式基金域（代码宇宙/净值/排名），供报告与选基消费。
+    "fund_etf_list": DataTypeMeta(
+        name="fund_etf_list",
+        display_name="场内基金列表",
+        method_name="get_fund_etf_list",
+        artifact_filename="fund_etf_list.parquet",
+        artifact_key="FUND_ETF_LIST",
+        allow_synthetic=False,
+        required=False,
+        description="场内基金（ETF/LOF）全市场列表+行情快照（代码/名称/最新价/涨跌幅/成交额，"
+        "akshare fund_etf_spot_em 主源，baostock query_daily_history_k_ETF 按日全市场快照降级源；"
+        "无 symbol 维度，落 all.parquet）",
+        group="basic",
+        instrument_types=["index"],
+    ),
+    "fund_etf_kline": DataTypeMeta(
+        name="fund_etf_kline",
+        display_name="场内基金K线",
+        method_name="get_fund_etf_kline",
+        artifact_filename="fund_etf_kline.parquet",
+        artifact_key="FUND_ETF_KLINE",
+        allow_synthetic=False,
+        required=False,
+        description="场内基金日线行情（OHLCV+涨跌幅/换手率，akshare fund_etf_hist_em，"
+        "支持 qfq/hfq 复权；按 symbol 分文件缓存；仅 5/15 开头沪市与 159 开头深市代码）",
+        group="market",
+        instrument_types=["index"],
+    ),
+    "fund_etf_nav": DataTypeMeta(
+        name="fund_etf_nav",
+        display_name="场内基金净值",
+        method_name="get_fund_etf_nav",
+        artifact_filename="fund_etf_nav.parquet",
+        artifact_key="FUND_ETF_NAV",
+        allow_synthetic=False,
+        required=False,
+        description="场内基金净值历史（单位净值/累计净值/IOPV/基金折价率，akshare fund_etf_fund_info_em，"
+        "按 symbol+日期区间；按 symbol 分文件缓存）",
+        group="market",
+        instrument_types=["index"],
+    ),
+    "fund_open_nav": DataTypeMeta(
+        name="fund_open_nav",
+        display_name="开放基金净值排名",
+        method_name="get_fund_open_nav",
+        artifact_filename="fund_open_nav.parquet",
+        artifact_key="FUND_OPEN_NAV",
+        allow_synthetic=False,
+        required=False,
+        description="场外开放基金净值/区间收益排名快照（2 万+只：单位净值/累计净值/日增长率/"
+        "近1周~近3年区间收益，akshare fund_open_fund_rank_em symbol=全部 一次全量；"
+        "无 symbol 维度，落 all.parquet；T+1 更新，不含场内 ETF）",
+        group="basic",
+        instrument_types=["index"],
+    ),
+    # ===================== D4 行业/概念成分股（REQ-2026-1014 v1.1 数据批次）=====================
+    # 走 akshare 东财板块 4 接口（行业/概念 目录+成分）+ stock_sector_spot（新浪板块行情，
+    # 目录接口失败时的行情兜底位，口径差异见 adapter docstring）。
+    # 消费面：factor-engine 行业中性化（README L150 已声明能力的成分数据基础）。
+    # ⚠️ 标准管线默认只取行业板块全量成分（86 板块×1 请求量级）；概念板块 400+ 个，
+    #    全量逐板块取数不可行，概念成分经显式调用 get_industry_constituent(board_type="concept",
+    #    board_names=[...]) 走（缓存按 board_type 分段，见 GLOBAL_CACHE_TYPES 备注）。
+    "industry_constituent": DataTypeMeta(
+        name="industry_constituent",
+        display_name="行业/概念成分股",
+        method_name="get_industry_constituent",
+        artifact_filename="industry_constituent.parquet",
+        artifact_key="INDUSTRY_CONSTITUENT",
+        allow_synthetic=False,
+        required=False,
+        description="行业/概念板块成分股明细（board_type=industry 默认行业全量；成分具时点性，"
+        "落 as-of 日期；akshare stock_board_{industry,concept}_{name,cons}_em 四接口，"
+        "目录行情列由 stock_sector_spot 兜底；无 symbol 维度，落 all.parquet）",
+        group="reference",
+        instrument_types=["index"],
     ),
 }
 

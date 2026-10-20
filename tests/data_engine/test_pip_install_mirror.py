@@ -27,8 +27,7 @@ DATA_ENGINE_PRODUCT = os.path.join(ROOT, "skills", "data-engine", "engine.py")
 #   - 主目录 d:/codebuddy/jingni-trader/             → 是独立仓库，根本不存在该路径
 # 因此不能用固定 ".." 级数硬编码（主目录上溯 3 级会越界到 D:\ir\... 报
 # FileNotFoundError），改为向上查找仓库根（以 core/ 目录存在为判据）动态定位。
-_SHARED_REL = os.path.join("core", "ir", "_shared", "skills", "jingni-trader",
-                           "skills", "data-engine", "engine.py")
+_SHARED_REL = os.path.join("core", "ir", "_shared", "skills", "jingni-trader", "skills", "data-engine", "engine.py")
 
 
 def _find_shared_engine() -> str:
@@ -91,11 +90,12 @@ class TestPipInstallMirror:
         [
             (DATA_ENGINE_PRODUCT, "de_product_engine_mirror"),
             pytest.param(
-                DATA_ENGINE_SHARED, "de_shared_engine_mirror",
+                DATA_ENGINE_SHARED,
+                "de_shared_engine_mirror",
                 marks=pytest.mark.skipif(
                     not _SHARED_ENGINE_EXISTS,
                     reason="本树未部署在含 core/ir/_shared 的仓库内（如独立主目录），"
-                           "共享层镜像校验不适用；产品层用例仍完整执行",
+                    "共享层镜像校验不适用；产品层用例仍完整执行",
                 ),
             ),
         ],
@@ -108,9 +108,11 @@ class TestPipInstallMirror:
 
         def fake_run(cmd, **kwargs):
             calls["env"] = dict(os.environ)
+
             class _P:
                 returncode = 0
                 stderr = ""
+
             return _P()
 
         monkeypatch.setattr("subprocess.run", fake_run)
@@ -128,11 +130,12 @@ class TestPipInstallMirror:
         [
             (DATA_ENGINE_PRODUCT, "de_product_engine_mirror2"),
             pytest.param(
-                DATA_ENGINE_SHARED, "de_shared_engine_mirror2",
+                DATA_ENGINE_SHARED,
+                "de_shared_engine_mirror2",
                 marks=pytest.mark.skipif(
                     not _SHARED_ENGINE_EXISTS,
                     reason="本树未部署在含 core/ir/_shared 的仓库内（如独立主目录），"
-                           "共享层镜像校验不适用；产品层用例仍完整执行",
+                    "共享层镜像校验不适用；产品层用例仍完整执行",
                 ),
             ),
         ],
@@ -152,11 +155,12 @@ class TestPipInstallMirror:
         [
             (DATA_ENGINE_PRODUCT, "de_product_engine_default_const"),
             pytest.param(
-                DATA_ENGINE_SHARED, "de_shared_engine_default_const",
+                DATA_ENGINE_SHARED,
+                "de_shared_engine_default_const",
                 marks=pytest.mark.skipif(
                     not _SHARED_ENGINE_EXISTS,
                     reason="本树未部署在含 core/ir/_shared 的仓库内（如独立主目录），"
-                           "共享层镜像校验不适用；产品层用例仍完整执行",
+                    "共享层镜像校验不适用；产品层用例仍完整执行",
                 ),
             ),
         ],

@@ -1,0 +1,62 @@
+{
+  "ret_forward_1d": [
+    {
+      "factor": "factor_0",
+      "forward_period": "ret_forward_1d",
+      "ic_mean": 0.025626,
+      "ic_std": 0.143129,
+      "ic_ir": 0.179,
+      "ic_positive_ratio": 0.5641,
+      "ic_t_stat": 1.1181
+    },
+    {
+      "factor": "factor_1",
+      "forward_period": "ret_forward_1d",
+      "ic_mean": 0.059166,
+      "ic_std": 0.136538,
+      "ic_ir": 0.4333,
+      "ic_positive_ratio": 0.6667,
+      "ic_t_stat": 2.7062
+    }
+  ],
+  "ret_forward_5d": [
+    {
+      "factor": "factor_0",
+      "forward_period": "ret_forward_5d",
+      "ic_mean": -0.009564,
+      "ic_std": 0.131713,
+      "ic_ir": -0.0726,
+      "ic_positive_ratio": 0.4857,
+      "ic_t_stat": -0.4296
+    },
+    {
+      "factor": "factor_1",
+      "forward_period": "ret_forward_5d",
+      "ic_mean": -0.021684,
+      "ic_std": 0.142728,
+      "ic_ir": -0.1519,
+      "ic_positive_ratio": 0.4571,
+      "ic_t_stat": -0.8988
+    }
+  ],
+  "ret_forward_20d": [
+    {
+      "factor": "factor_0",
+      "forward_period": "ret_forward_20d",
+      "ic_mean": -0.007622,
+      "ic_std": 0.131898,
+      "ic_ir": -0.0578,
+      "ic_positive_ratio": 0.55,
+      "ic_t_stat": -0.2584
+    },
+    {
+      "factor": "factor_1",
+      "forward_period": "ret_forward_20d",
+      "ic_mean": -0.052315,
+      "ic_std": 0.119415,
+      "ic_ir": -0.4381,
+      "ic_positive_ratio": 0.25,
+      "ic_t_stat": -1.9592
+    }
+  ]
+}

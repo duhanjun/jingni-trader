@@ -4,6 +4,7 @@
 - 上游 DATA 产物缺失 → success=False + error 含"行情数据不存在"
 - result dict 含必需字段（success/artifact_path/metadata/error）
 """
+
 from __future__ import annotations
 
 import os
@@ -13,12 +14,6 @@ from unittest import mock
 
 import pytest
 
-# 本文件触及 cvxpy/scipy 原生扩展，归入 heavy 批次以进程隔离运行，默认安全子集跳过，
-# 避免 Windows 原生栈同进程加载竞态段错误（OPEN-2026-0814-13）。
-pytestmark = [
-    pytest.mark.heavy,
-]
-
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PORTFOLIO_ENGINE_DIR = os.path.join(ROOT, "skills", "portfolio-risk-engine")
@@ -27,8 +22,7 @@ PORTFOLIO_ENGINE_PATH = os.path.join(PORTFOLIO_ENGINE_DIR, "engine.py")
 
 def _load_portfolio_engine_module():
     """显式加载 portfolio-risk-engine/engine.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -37,7 +31,8 @@ def _load_portfolio_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -66,6 +61,7 @@ def _load_portfolio_engine_module():
 def _make_ctx(stock_pool=None):
     """构造 portfolio-risk-engine 标准输入 Context"""
     from scripts.context import Context
+
     return Context(
         task_id="test_portfolio",
         stock_pool=stock_pool or ["000001.SZ", "600000.SH"],

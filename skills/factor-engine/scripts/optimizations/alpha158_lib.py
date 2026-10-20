@@ -15,11 +15,11 @@
 3. **点时间检查**: 自动检测因子是否在「当天可见」之前使用了未来数据
 4. **批量计算**: 一次算完所有因子，避免重复 groupby
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Dict, Optional, Any, Callable
-from abc import ABC, abstractmethod
+from typing import List, Dict, Any, Callable
 import numpy as np
 import pandas as pd
 
@@ -28,9 +28,11 @@ import pandas as pd
 # 因子表达式抽象
 # ======================================================================
 
+
 @dataclass
 class AlphaField:
     """因子依赖的基础字段（如 close, high, low, vol, amount）"""
+
     name: str
     required: bool = True
 
@@ -42,16 +44,18 @@ class AlphaExpression:
     delay_days 表示该因子在「数据日 + delay_days」之后才「可见」，
     这是模拟季报、年报、复权等点时间真实可见性。
     """
+
     name: str
     description: str
     func: Callable[[pd.DataFrame], pd.Series]
     depends_on: List[str] = field(default_factory=list)
-    delay_days: int = 0       # 0 = 收盘即可见; 1 = 第二天开盘才可见
+    delay_days: int = 0  # 0 = 收盘即可见; 1 = 第二天开盘才可见
     category: str = "general"  # momentum / volume / volatility / value / quality / pattern
 
 
 class AlphaRegistry:
     """因子注册表（单例）"""
+
     _registry: Dict[str, AlphaExpression] = {}
 
     @classmethod
@@ -65,7 +69,7 @@ class AlphaRegistry:
         return cls._registry[name]
 
     @classmethod
-    def list(cls, category: Optional[str] = None) -> List[str]:
+    def list(cls, category: str | None = None) -> List[str]:
         if category is None:
             return list(cls._registry.keys())
         return [n for n, e in cls._registry.items() if e.category == category]
@@ -79,6 +83,7 @@ class AlphaRegistry:
 # Alpha158 风格的内置因子
 # ======================================================================
 
+
 def _register_alphas():
     """注册一组精简版的 Alpha 因子（覆盖 6 大类，27 个因子）"""
 
@@ -88,28 +93,41 @@ def _register_alphas():
     def ret(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
             return df.groupby("code")["close"].pct_change(n)
+
         return AlphaExpression(
-            name=f"ret_{n}d", description=f"{n}日收益率",
-            func=f, depends_on=["close"], delay_days=0, category="momentum",
+            name=f"ret_{n}d",
+            description=f"{n}日收益率",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="momentum",
         )
 
     def reversal(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
             return -df.groupby("code")["close"].pct_change(n)
+
         return AlphaExpression(
-            name=f"reversal_{n}d", description=f"{n}日反转",
-            func=f, depends_on=["close"], delay_days=0, category="momentum",
+            name=f"reversal_{n}d",
+            description=f"{n}日反转",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="momentum",
         )
 
     def ma_ratio(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
-            ma = df.groupby("code")["close"].transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean()
-            )
+            ma = df.groupby("code")["close"].transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean())
             return df["close"] / _safe(ma) - 1
+
         return AlphaExpression(
-            name=f"ma_ratio_{n}", description=f"close/MA{n}-1",
-            func=f, depends_on=["close"], delay_days=0, category="trend",
+            name=f"ma_ratio_{n}",
+            description=f"close/MA{n}-1",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="trend",
         )
 
     def volatility(n: int) -> AlphaExpression:
@@ -117,46 +135,62 @@ def _register_alphas():
             return df.groupby("code")["close"].transform(
                 lambda x: x.pct_change().rolling(n, min_periods=max(n // 2, 1)).std()
             )
+
         return AlphaExpression(
-            name=f"volatility_{n}d", description=f"{n}日波动率",
-            func=f, depends_on=["close"], delay_days=0, category="volatility",
+            name=f"volatility_{n}d",
+            description=f"{n}日波动率",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="volatility",
         )
 
     def volume_ratio(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
-            ma = df.groupby("code")["vol"].transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean()
-            )
+            ma = df.groupby("code")["vol"].transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean())
             return df["vol"] / _safe(ma)
+
         return AlphaExpression(
-            name=f"volume_ratio_{n}", description=f"vol/MA{n}(vol)",
-            func=f, depends_on=["vol"], delay_days=0, category="volume",
+            name=f"volume_ratio_{n}",
+            description=f"vol/MA{n}(vol)",
+            func=f,
+            depends_on=["vol"],
+            delay_days=0,
+            category="volume",
         )
 
     def amount_chg(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
-            return df.groupby("code")["amount"].transform(
-                lambda x: x.pct_change(n)
-            ) if "amount" in df.columns else pd.Series(np.nan, index=df.index)
+            return (
+                df.groupby("code")["amount"].transform(lambda x: x.pct_change(n))
+                if "amount" in df.columns
+                else pd.Series(np.nan, index=df.index)
+            )
+
         return AlphaExpression(
-            name=f"amount_chg_{n}d", description=f"{n}日成交额变化",
-            func=f, depends_on=["amount"], delay_days=0, category="volume",
+            name=f"amount_chg_{n}d",
+            description=f"{n}日成交额变化",
+            func=f,
+            depends_on=["amount"],
+            delay_days=0,
+            category="volume",
         )
 
     def high_low_range(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
             if not {"high", "low"}.issubset(df.columns):
                 return pd.Series(np.nan, index=df.index)
-            h = df.groupby("code")["high"].transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).max()
-            )
-            l = df.groupby("code")["low"].transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).min()
-            )
+            h = df.groupby("code")["high"].transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).max())
+            l = df.groupby("code")["low"].transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).min())
             return (h - l) / _safe(df["close"])
+
         return AlphaExpression(
-            name=f"hl_range_{n}d", description=f"{n}日高低点幅度",
-            func=f, depends_on=["high", "low", "close"], delay_days=0, category="volatility",
+            name=f"hl_range_{n}d",
+            description=f"{n}日高低点幅度",
+            func=f,
+            depends_on=["high", "low", "close"],
+            delay_days=0,
+            category="volatility",
         )
 
     def skew(n: int) -> AlphaExpression:
@@ -164,9 +198,14 @@ def _register_alphas():
             return df.groupby("code")["close"].transform(
                 lambda x: x.pct_change().rolling(n, min_periods=max(n // 2, 1)).skew()
             )
+
         return AlphaExpression(
-            name=f"skew_{n}d", description=f"{n}日收益率偏度",
-            func=f, depends_on=["close"], delay_days=0, category="volatility",
+            name=f"skew_{n}d",
+            description=f"{n}日收益率偏度",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="volatility",
         )
 
     def kurt(n: int) -> AlphaExpression:
@@ -174,9 +213,14 @@ def _register_alphas():
             return df.groupby("code")["close"].transform(
                 lambda x: x.pct_change().rolling(n, min_periods=max(n // 2, 1)).kurt()
             )
+
         return AlphaExpression(
-            name=f"kurt_{n}d", description=f"{n}日收益率峰度",
-            func=f, depends_on=["close"], delay_days=0, category="volatility",
+            name=f"kurt_{n}d",
+            description=f"{n}日收益率峰度",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="volatility",
         )
 
     def rsi(n: int) -> AlphaExpression:
@@ -184,29 +228,33 @@ def _register_alphas():
             ret_ = df.groupby("code")["close"].pct_change()
             gain = ret_.where(ret_ > 0, 0)
             loss = -ret_.where(ret_ < 0, 0)
-            avg_gain = gain.groupby(df["code"]).transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean()
-            )
-            avg_loss = loss.groupby(df["code"]).transform(
-                lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean()
-            )
+            avg_gain = gain.groupby(df["code"]).transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean())
+            avg_loss = loss.groupby(df["code"]).transform(lambda x: x.rolling(n, min_periods=max(n // 2, 1)).mean())
             rs = avg_gain / _safe(avg_loss)
             return 100 - 100 / (1 + rs)
+
         return AlphaExpression(
-            name=f"rsi_{n}", description=f"RSI({n})",
-            func=f, depends_on=["close"], delay_days=0, category="trend",
+            name=f"rsi_{n}",
+            description=f"RSI({n})",
+            func=f,
+            depends_on=["close"],
+            delay_days=0,
+            category="trend",
         )
 
     def turnover_chg(n: int) -> AlphaExpression:
         def f(df: pd.DataFrame) -> pd.Series:
             if "turnover_rate" not in df.columns:
                 return pd.Series(np.nan, index=df.index)
-            return df.groupby("code")["turnover_rate"].transform(
-                lambda x: x.pct_change(n)
-            )
+            return df.groupby("code")["turnover_rate"].transform(lambda x: x.pct_change(n))
+
         return AlphaExpression(
-            name=f"turnover_chg_{n}d", description=f"{n}日换手率变化",
-            func=f, depends_on=["turnover_rate"], delay_days=0, category="volume",
+            name=f"turnover_chg_{n}d",
+            description=f"{n}日换手率变化",
+            func=f,
+            depends_on=["turnover_rate"],
+            delay_days=0,
+            category="volume",
         )
 
     # 模拟季报因子（演示点时间检查）
@@ -216,9 +264,14 @@ def _register_alphas():
             if "earnings_surprise" not in df.columns:
                 return pd.Series(np.nan, index=df.index)
             return df["earnings_surprise"]
+
         return AlphaExpression(
-            name="earnings_surprise_q", description="季度盈利超预期",
-            func=f, depends_on=["earnings_surprise"], delay_days=1, category="quality",
+            name="earnings_surprise_q",
+            description="季度盈利超预期",
+            func=f,
+            depends_on=["earnings_surprise"],
+            delay_days=1,
+            category="quality",
         )
 
     # 注册到 Registry
@@ -245,10 +298,11 @@ _register_alphas()
 # 因子引擎
 # ======================================================================
 
+
 class AlphaEngine:
     """Alpha 因子计算引擎"""
 
-    def __init__(self, factor_names: Optional[List[str]] = None):
+    def __init__(self, factor_names: List[str] | None = None):
         """
         参数:
             factor_names: 要计算的因子名列表，None 表示全部
@@ -272,7 +326,7 @@ class AlphaEngine:
             expr = AlphaRegistry.get(name)
             try:
                 result[name] = expr.func(df).values
-            except Exception as e:
+            except Exception:
                 result[name] = np.nan
         return result
 
@@ -281,19 +335,22 @@ class AlphaEngine:
         rows = []
         for name in self.factor_names:
             e = AlphaRegistry.get(name)
-            rows.append({
-                "name": name,
-                "description": e.description,
-                "category": e.category,
-                "delay_days": e.delay_days,
-                "depends_on": ", ".join(e.depends_on),
-            })
+            rows.append(
+                {
+                    "name": name,
+                    "description": e.description,
+                    "category": e.category,
+                    "delay_days": e.delay_days,
+                    "depends_on": ", ".join(e.depends_on),
+                }
+            )
         return pd.DataFrame(rows)
 
 
 # ======================================================================
 # Point-in-Time (PIT) 验证
 # ======================================================================
+
 
 def validate_pit(
     factor_df: pd.DataFrame,
@@ -326,33 +383,32 @@ def validate_pit(
         # 估计首次非 NaN 日期
         valid_mask = col.notna()
         if not valid_mask.any():
-            rows.append({
-                "factor": name, "coverage": 0.0,
-                "declared_delay": e.delay_days,
-                "observed_lag_days": None,
-                "is_consistent": True,
-            })
+            rows.append(
+                {
+                    "factor": name,
+                    "coverage": 0.0,
+                    "declared_delay": e.delay_days,
+                    "observed_lag_days": None,
+                    "is_consistent": True,
+                }
+            )
             continue
         # 每个 code 的首次有效日期
         first_valid = factor_df.loc[valid_mask].groupby("code")[date_col].min()
-        if first_valid.empty:
-            observed_lag = None
-        else:
-            observed_lag = (first_valid.min() - data_start).days
+        observed_lag = None if first_valid.empty else (first_valid.min() - data_start).days
         coverage = float(valid_mask.mean())
         # PIT 一致性：观察到的 lag 应 >= 声明的 lag
-        if observed_lag is None:
-            consistent = True
-        else:
-            consistent = observed_lag >= e.delay_days
-        rows.append({
-            "factor": name,
-            "category": e.category,
-            "coverage": round(coverage, 4),
-            "declared_delay": e.delay_days,
-            "observed_lag_days": observed_lag,
-            "is_consistent": consistent,
-        })
+        consistent = True if observed_lag is None else observed_lag >= e.delay_days
+        rows.append(
+            {
+                "factor": name,
+                "category": e.category,
+                "coverage": round(coverage, 4),
+                "declared_delay": e.delay_days,
+                "observed_lag_days": observed_lag,
+                "is_consistent": consistent,
+            }
+        )
     return pd.DataFrame(rows)
 
 

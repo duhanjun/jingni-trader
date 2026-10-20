@@ -4,10 +4,71 @@ BaoStock 数据源适配器
 """
 
 import logging
+import os
+import time
 import pandas as pd
 import baostock as bs
 from typing import List
 from scripts.base.base_data_provider import BaseDataProvider
+from scripts.errors import DataSourceError, DataNotFoundError
+
+
+# ── BaoStock 重试 / 熔断（用户反馈问题7：连接限流 + WinError 10057 断连）──
+# 用户实测：对 baostock 做「快速重试循环」会触发服务端掐断（WinError 10057 套接字未连接），
+# 导致整段 DATA 拉取失败、进程异常退出。
+# 策略：连接类失败 → 冷却 _BS_RETRY_COOLDOWN_SEC 后「单次」重试（绝不做循环）；再失败 →
+#       记录熔断，连续 _BS_CIRCUIT_FAILURES 次后进入开启窗口（窗口内 fail-fast 拒绝重试）；
+#       rs 为 None 或 error_code != "0"（被限流）同样 fail-open 抛错，绝不静默返回空。
+_BS_RETRY_COOLDOWN_SEC = 90.0
+_BS_CIRCUIT_OPEN_SEC = 600.0
+_BS_CIRCUIT_FAILURES = 5
+# WinError 10057 (WSAENOTCONN) 在 Windows 上属 OSError 子类；连接类异常统一重试。
+_BS_RETRYABLE = (ConnectionError, TimeoutError, OSError)
+
+# 指数代码 → baostock 成分股查询方法映射（含常用别名）。
+_INDEX_BS_MAP = {
+    "000300": "query_hs300_stocks",
+    "000016": "query_sz50_stocks",
+    "000905": "query_zz500_stocks",
+}
+_INDEX_ALIASES = {
+    "hs300": "000300",
+    "沪深300": "000300",
+    "sz50": "000016",
+    "上证50": "000016",
+    "zz500": "000905",
+    "中证500": "000905",
+}
+
+
+class _BaostockCircuitBreaker:
+    """极简熔断器：连续失败达阈值后进入开启窗口，窗口内拒绝重试（fail-fast）。"""
+
+    def __init__(self, max_retries: int = _BS_CIRCUIT_FAILURES):
+        self.max_retries = int(max_retries)
+        self._failures = 0
+        self._opened_at = 0.0
+
+    def _now(self):
+        return time.monotonic()
+
+    def allow(self) -> bool:
+        if self._opened_at and (self._now() - self._opened_at) < _BS_CIRCUIT_OPEN_SEC:
+            return False
+        if self._opened_at:
+            # 窗口已过，半开恢复
+            self._opened_at = 0.0
+            self._failures = 0
+        return True
+
+    def record_failure(self):
+        self._failures += 1
+        if self._failures >= self.max_retries:
+            self._opened_at = self._now()
+
+    def record_success(self):
+        self._failures = 0
+        self._opened_at = 0.0
 
 
 class BaostockAdapter(BaseDataProvider):
@@ -27,16 +88,105 @@ class BaostockAdapter(BaseDataProvider):
         "ref_dividend",
         "basic_trade_calendar",
         "ref_forecast",
+        # REQ-2026-1014（2026-10-14）：D3 场内基金列表降级源——
+        # query_daily_history_k_ETF(date) 语义=「某日全市场 ETF 日 K 快照」
+        # （introspect 实测签名 (date='')，非单标的时序），接 fund_etf_list 降级位。
+        "fund_etf_list",
     }
 
     def __init__(self):
         self._logged_in = False
         self._logger = logging.getLogger(self.__class__.__name__)
+        # OPEN-2026-1008-07②：重试冷却与熔断阈值原硬编码，现 env 可配
+        # （用户反馈 134s 级超时；此处只做可配化，不追该具体数字）。
+        # BAOSTOCK_RETRY_COOLDOWN_SEC：连接失败后的冷却秒数（float，默认 90）
+        # BAOSTOCK_MAX_RETRIES：连续失败进入熔断的阈值（int，默认 5）
+        self._retry_cooldown_sec = float(os.environ.get("BAOSTOCK_RETRY_COOLDOWN_SEC", str(_BS_RETRY_COOLDOWN_SEC)))
+        self._max_retries = int(os.environ.get("BAOSTOCK_MAX_RETRIES", str(_BS_CIRCUIT_FAILURES)))
+        self._cb = _BaostockCircuitBreaker(max_retries=self._max_retries)
+        self._logger.info(
+            f"BaostockAdapter: 生效参数 retry_cooldown_sec={self._retry_cooldown_sec}s"
+            f"(env BAOSTOCK_RETRY_COOLDOWN_SEC)，max_retries(熔断阈值)={self._max_retries}"
+            f"(env BAOSTOCK_MAX_RETRIES)"
+        )
 
     def _ensure_login(self):
         if not self._logged_in:
-            bs.login()
+            # 登录与数据查询的返回形态不同，须分开处理（见 _login 注释）。
+            # 登录失败（连接异常）走重试：冷却后单次重试，仍失败 fail-open。
+            try:
+                self._login()
+            except DataSourceError:
+                self._logged_in = False
+                raise
             self._logged_in = True
+
+    def _login(self):
+        """执行 baostock 登录（连接异常 → 冷却后单次重试；再失败 fail-open）。
+
+        与数据查询（query_*）不同：bs.login() 成功返回字符串 "0"（真实环境）或
+        None（测试桩），失败返回 "1"；它**不返回带 error_code 的 ResultData**。
+        故不能套用 `_bs_query` 的 `rs is None / error_code != "0"` 判据——那会把
+        成功的 None 误判为限流而 fail-open（曾导致 test_kline_granularity 红）。
+        连接类异常（WinError 10057 等）仍走冷却 + 单次重试，避免快速重试循环掐断。
+        """
+        if not self._cb.allow():
+            raise DataSourceError(
+                "baostock",
+                f"熔断开启中（连续 {self._max_retries} 次连接失败），约 {int(_BS_CIRCUIT_OPEN_SEC)}s 内拒绝重试",
+            )
+        try:
+            rs = bs.login()
+        except _BS_RETRYABLE as e:
+            self._logger.warning(
+                f"baostock 登录连接异常 {type(e).__name__}: {e!r}；"
+                f"冷却 {self._retry_cooldown_sec}s 后单次重试（不做循环，避免服务端掐断）"
+            )
+            time.sleep(self._retry_cooldown_sec)
+            try:
+                rs = bs.login()
+            except _BS_RETRYABLE as e2:
+                self._cb.record_failure()
+                raise DataSourceError("baostock", f"冷却后重试仍连接失败：{e2!r}") from e2
+        # 成功信号：None（测试桩）/ "0"（真实）。"1" = 登录被服务端拒绝 → fail-open。
+        if rs is not None and str(rs) == "1":
+            self._cb.record_failure()
+            raise DataSourceError("baostock", "登录被服务端拒绝（login 返回 '1'）")
+        self._cb.record_success()
+
+    def _bs_query(self, fn, *args, **kwargs):
+        """执行一次 baostock 网络调用（连接类失败 → 冷却后单次重试，再失败 fail-open）。
+
+        不静默返回空：rs 为 None / error_code != "0"（被限流）/ 连接异常耗尽重试，
+        一律抛 DataSourceError，交由上层 FSM 转 DEGRADED，而非伪装成成功。
+        """
+        if not self._cb.allow():
+            raise DataSourceError(
+                "baostock",
+                f"熔断开启中（连续 {self._max_retries} 次连接失败），约 {int(_BS_CIRCUIT_OPEN_SEC)}s 内拒绝重试",
+            )
+        try:
+            rs = fn(*args, **kwargs)
+        except _BS_RETRYABLE as e:
+            self._logger.warning(
+                f"baostock 连接异常 {type(e).__name__}: {e!r}；"
+                f"冷却 {self._retry_cooldown_sec}s 后单次重试（不做循环，避免服务端掐断）"
+            )
+            time.sleep(self._retry_cooldown_sec)
+            try:
+                rs = fn(*args, **kwargs)
+            except _BS_RETRYABLE as e2:
+                self._cb.record_failure()
+                raise DataSourceError("baostock", f"冷却后重试仍连接失败：{e2!r}") from e2
+        # 连接成功但被限流（返回 None 或 error_code 非 0）
+        if rs is None or getattr(rs, "error_code", "0") != "0":
+            self._cb.record_failure()
+            raise DataSourceError(
+                "baostock",
+                f"查询被服务端拒绝（error_code={getattr(rs, 'error_code', None)}），疑似连接限流",
+            )
+        self._cb.record_success()
+        return rs
 
     def _format_code(self, code: str) -> str:
         """将 000001.SZ 转为 sh.600000 或 sz.000001"""
@@ -59,6 +209,15 @@ class BaostockAdapter(BaseDataProvider):
         # 获取全量股票数据
         rs = bs.query_stock_basic()
         if rs.error_code != "0":
+            # 静默失败显式化（OPEN-2026-0923-01）：限流/未登录等真实故障被掩盖为
+            # 「全市场无数据」，上层降级链据此整链误判。行为不变（仍返回空表走降级），
+            # 但必须留下可检索的告警（报错四要素：点名方法/当前读数/影响/去向）。
+            self._logger.warning(
+                "baostock get_stock_list 查询失败（error_code=%s, error_msg=%s），"
+                "返回空表并由上层降级链接管——请检查 baostock 登录状态/限流",
+                rs.error_code,
+                getattr(rs, "error_msg", ""),
+            )
             return pd.DataFrame()
         data = []
         while rs.next():
@@ -124,7 +283,10 @@ class BaostockAdapter(BaseDataProvider):
             # 修改日期格式为 YYYY-MM-DD
             start = start_date
             end = end_date
-            rs = bs.query_history_k_data_plus(
+            # 连接限流 → 冷却后单次重试；重试耗尽则 fail-open 抛 DataSourceError，
+            # 不再静默 `continue` 跳过该标的（旧行为会伪装成部分成功，违反 fail-open 红线）。
+            rs = self._bs_query(
+                bs.query_history_k_data_plus,
                 bs_code,
                 fields,
                 start_date=start,
@@ -132,8 +294,6 @@ class BaostockAdapter(BaseDataProvider):
                 frequency="d",
                 adjustflag="2" if adjust == "qfq" else "1",  # 1:后复权, 2:前复权
             )
-            if rs is None or rs.error_code != "0":
-                continue
             data = []
             while rs.next():
                 data.append(rs.get_row_data())
@@ -141,12 +301,20 @@ class BaostockAdapter(BaseDataProvider):
                 continue
             df = pd.DataFrame(data, columns=rs.fields)
             # 类型转换
-            numeric_cols = ["open", "high", "low", "close", "preclose", "volume", "amount", "turn", "isST"]
+            # 注：isST 是字符串标志位（"1"=ST），不进入 numeric_cols。
+            # 若先 pd.to_numeric 再 .astype(bool)，原始字符串 "0" 会被判为真（非空即真），
+            # 导致全量股票被当 ST 剔除；且数值化后 "1"→1.0，再 .astype(str) 会变成 "1.0"≠"1"。
+            # 故 isST 保持原始字符串，由下方 .astype(str)=="1" 派生 is_st（用户反馈问题3）。
+            numeric_cols = ["open", "high", "low", "close", "preclose", "volume", "amount", "turn"]
             for col in numeric_cols:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
             df["code"] = code
             df["date"] = pd.to_datetime(df["date"])
-            df["is_st"] = df["isST"].astype(bool) if "isST" in df.columns else False
+            # isST 健壮性（用户反馈问题3）：以字符串判等派生 is_st。
+            # 语义：isST == "1" → ST(True)；其余（"0"/空串/NaN）均非 ST(False)。
+            # NaN → astype(str) 得 "nan" ≠ "1" → False（不被排除，符合预期）；
+            # 旧路径 .astype(bool) 对字符串 "0" 亦判真（非空即真）→ 全量剔除，已废弃。
+            df["is_st"] = (df["isST"].astype(str) == "1") if "isST" in df.columns else False
             # 涨跌停标记：BaoStock未直接提供，需自行计算，此处留空
             df["is_limit_up"] = False
             df["is_limit_down"] = False
@@ -159,6 +327,41 @@ class BaostockAdapter(BaseDataProvider):
             return pd.DataFrame()
         result = pd.concat(frames, ignore_index=True)
         return result.sort_values(["code", "date"]).reset_index(drop=True)
+
+    def get_index_constituent(self, index_symbol: str) -> pd.DataFrame:
+        """指数成分股（用户反馈问题7 多数据源切换）。
+
+        首选 baostock（query_hs300_stocks / query_sz50_stocks / query_zz500_stocks），
+        连接限流/断连时降级 akshare `index_stock_cons_csindex`（用户实测稳定、免 token、返回 300 只）。
+        fail-open：两源皆失败则抛 DataSourceError，绝不静默返回空 DataFrame。
+
+        index_symbol 形如 "000300.SH" / "000300" / "hs300" / "沪深300"。
+        """
+        sym = index_symbol.split(".")[0].lower()
+        code = _INDEX_ALIASES.get(sym, sym)
+        bs_method = _INDEX_BS_MAP.get(code)
+        if bs_method and hasattr(bs, bs_method):
+            try:
+                rs = self._bs_query(getattr(bs, bs_method))
+                rows = []
+                while rs.next():
+                    rows.append(rs.get_row_data())
+                if rows:
+                    return pd.DataFrame(rows, columns=rs.fields)
+            except DataSourceError as e:
+                self._logger.warning(f"baostock 成分股查询失败，降级 akshare：{e}")
+        # 降级 akshare（懒加载，避免硬依赖 akshare）
+        try:
+            import akshare as ak
+
+            df = ak.index_stock_cons_csindex(symbol=code)
+            if df is not None and not df.empty:
+                return df
+            raise DataSourceError("akshare", f"index_stock_cons_csindex({code}) 返回空")
+        except DataSourceError:
+            raise
+        except Exception as e:
+            raise DataSourceError("baostock+akshare", f"成分股查询两源皆失败：{e!r}")
 
     def get_adj_factor(self, symbols, start_date, end_date):
         # BaoStock 已内置复权，无需额外因子
@@ -207,6 +410,7 @@ class BaostockAdapter(BaseDataProvider):
         self._ensure_login()
         adj_flag = "2" if adjust == "qfq" else "1"  # 1:后复权 2:前复权
         frames = []
+        failed: List[str] = []  # OPEN-2026-0923-01：逐标的静默失败改为计数留痕
         for code in symbols:
             bs_code = self._format_code(code)
             fields = "date,open,high,low,close,volume,amount"
@@ -219,6 +423,7 @@ class BaostockAdapter(BaseDataProvider):
                 adjustflag=adj_flag,
             )
             if rs is None or rs.error_code != "0":
+                failed.append(code)
                 continue
             rows = []
             while rs.next():
@@ -235,12 +440,61 @@ class BaostockAdapter(BaseDataProvider):
             df = df.rename(columns={})  # 字段名已对齐
             frames.append(df[["code", "date", "open", "high", "low", "close", "volume", "amount"]])
 
+        if failed:
+            # OPEN-2026-0923-01：失败标的不再无声消失——部分返回时上层与日志都能看到谁缺了
+            self._logger.warning(
+                "baostock get_kline %d/%d 只标的查询失败（rs=None 或 error_code!=0，示例: %s），"
+                "这些标的在本源按缺失处理，不足时由上层降级链补齐",
+                len(failed),
+                len(symbols),
+                failed[:5],
+            )
         if not frames:
             from scripts.errors import DataNotFoundError
 
             raise DataNotFoundError("baostock", f"baostock 未返回 {symbols} 周期 {period} 的 K 线数据")
         result = pd.concat(frames, ignore_index=True)
         return result.sort_values(["code", "date"]).reset_index(drop=True)
+
+    # P1-1（2026-10-17）「本源是否真的取到了财务数据」的判据字段。
+    # 只列**四张财报接口能产出**的指标；roa / ocf 不在其内——本适配器对这
+    # 两项是源码级显式置 None（BaoStock 不提供 ROA 与经营现金流绝对额），
+    # 把它们算进判据会让本方法在任何环境都判「无数据」，等于把该源永久踢出链。
+    _CORE_FINANCIAL_METRICS = (
+        "roe",
+        "gross_margin",
+        "net_margin",
+        "revenue_growth",
+        "profit_growth",
+        "debt_ratio",
+        "current_ratio",
+        "quick_ratio",
+    )
+
+    @classmethod
+    def _lacks_financial_metrics(cls, df: pd.DataFrame, fields: List[str] | None) -> bool:
+        """判定本批结果是否「只有估值、没有任何财务指标」（P1-1）。
+
+        为何需要本判据：只要 symbols 非空，get_financial 就为每只股票构造一行
+        **必然非空**的 DataFrame。四个财报接口在某些环境全部返回空时，该行只剩
+        估值列有值、上述 9 项（含 roa/ocf 共 9 项报告口径）全 None —— 却被下游
+        当作「取数成功」而不再降级，报告于是整体空壳。
+
+        返回 True 时本方法返回空表，由引擎降级链继续向下一源补齐（或显式报错）。
+        调用方只请求估值字段时（fields 为纯估值列的非空列表，如 fetch_valuation）
+        不做此判定——此时「只有估值」是**预期结果**而非缺陷。
+        """
+        if df is None or df.empty:
+            return True
+        requested = list(fields or [])
+        metrics = [m for m in cls._CORE_FINANCIAL_METRICS if not requested or m in requested]
+        if not metrics:
+            return False
+        present = [m for m in metrics if m in df.columns]
+        if not present:
+            return True
+        filled = df[present].notna().to_numpy().sum()
+        return int(filled) == 0
 
     def get_financial(self, symbols, report_date, fields):
         """
@@ -287,6 +541,21 @@ class BaostockAdapter(BaseDataProvider):
             "disclosure_date",
         ]
 
+        # P0-1（2026-10-16）：report_date 空值守卫。None/空串时下一行
+        # `report_date.replace("-", "")` 抛 AttributeError——20261015 部署端
+        # 实测的崩溃起点：财务拉取整条降级链失败 → FINANCIAL 产物缺失 →
+        # financial/valuation 因子类别被跳过 → 基本面报告渲染空壳。
+        # 处置：fail-open 返回空表 + warning。空表由上游 skipped_categories
+        # 与能力降级告警透出（不伪装成有数据），也不让崩溃沿降级链传播。
+        if not report_date:
+            self._logger.warning(
+                "baostock get_financial: report_date 为空（None/''），跳过财务拉取。"
+                "基本面意图未显式指定报告期时，应由 data-engine 回退到 end_date 所在"
+                "最近已完结季度末（_latest_report_period）；直接调用方请传有效报告期"
+                "（如 '20240930' 或 '2024-09-30'）"
+            )
+            return pd.DataFrame(columns=standard_cols)
+
         # BaoStock 报告期格式 YYYY-mm-dd
         period = report_date.replace("-", "")
         period_std = f"{period[:4]}-{period[4:6]}-{period[6:8]}" if len(period) == 8 else report_date
@@ -320,6 +589,23 @@ class BaostockAdapter(BaseDataProvider):
                     name_map[code_norm] = code_name
         except Exception as e:
             self._logger.warning(f"获取股票名称失败: {e}")
+
+        # P2（2026-10-16）：行业/名称映射兜底告警。20261015 部署端实测
+        # query_stock_industry / query_stock_basic 对全部股票返回空串，
+        # industry 列恒空 → 下游 factor-engine 回填 "UNKNOWN"
+        # （skills/factor-engine/engine.py:557），报告行业显示 UNKNOWN。
+        # 此处**不做跨源伪造映射**：westock 基础信息契约明确 industry 留空
+        # （westock_adapter.py:1206 注释），akshare 适配器无行业字段——
+        # 编一个映射比没有更危险。改为显式告警 + 由 data-engine run() 在
+        # 结果 JSON 标注（data_fetch_warnings），让「源没给行业」与
+        # 「漏填」可区分。真正的跨源行业兜底列为后续独立项。
+        if not industry_map:
+            self._logger.warning(
+                "baostock 行业映射为空（query_stock_industry 无返回）：本批 industry 列将恒空，"
+                "报告行业显示 UNKNOWN；westock/akshare 适配器不提供行业字段，暂无跨源兜底"
+            )
+        if not name_map:
+            self._logger.warning("baostock 股票名称映射为空（query_stock_basic 无返回）：本批 name 列将恒空")
 
         rows = []
         for code in symbols:
@@ -452,6 +738,19 @@ class BaostockAdapter(BaseDataProvider):
 
         out = pd.DataFrame(rows, columns=standard_cols)
 
+        # P1-1（2026-10-17）：财务指标全缺而只剩估值时，不得伪装成「取数成功」。
+        # 返回空表 → 引擎按「本源无数据」继续降级（_FINANCIAL_STANDARD_COLS 列保持
+        # 一致，下游 `if df.empty` 分支与 column-level 填充逻辑均不受影响）。
+        if self._lacks_financial_metrics(out, fields):
+            self._logger.warning(
+                "baostock get_financial: %d 只标的的财务指标全部缺失（四个财报接口无返回，"
+                "仅日线衍生估值有值），按『本源无数据』返回空表以触发降级链。"
+                "若日志里长期出现本条，说明本环境 baostock 财报接口不可用，"
+                "应由后续源（akshare/westock）补齐，而不是把全 None 的指标喂给报告。",
+                len(out),
+            )
+            return pd.DataFrame(columns=standard_cols)
+
         # 如果调用方指定了 fields，按需过滤列
         # P0-1 PIT 契约：code/report_date/disclosure_date 始终保留
         if fields:
@@ -481,6 +780,7 @@ class BaostockAdapter(BaseDataProvider):
             raise DataNotFoundError("baostock", "get_dividend 需要 symbols 参数")
 
         frames = []
+        failed: set = set()  # OPEN-2026-0923-01：逐标的静默失败改为计数留痕（按标的去重）
         for code in symbols:
             bs_code = self._format_code(code)
             # 取最近 5 个自然年（yearType=1 公告年份）
@@ -492,8 +792,10 @@ class BaostockAdapter(BaseDataProvider):
                     rs = bs.query_dividend_data(code=bs_code, year=year, yearType="1")
                 except Exception as e:
                     self._logger.debug(f"baostock query_dividend_data {code} {year} 失败: {e}")
+                    failed.add(code)
                     continue
                 if rs is None or rs.error_code != "0":
+                    failed.add(code)
                     continue
                 rows = []
                 while rs.next():
@@ -515,6 +817,15 @@ class BaostockAdapter(BaseDataProvider):
                 keep = [c for c in keep if c in df.columns]
                 frames.append(df[keep])
 
+        if failed:
+            # OPEN-2026-0923-01：失败标的不再无声消失（异常或 error_code!=0 都计数）
+            self._logger.warning(
+                "baostock get_dividend %d/%d 只标的近 5 年查询失败（示例: %s），"
+                "这些标的在本源按无数据处理，不足时由上层降级链补齐",
+                len(failed),
+                len(symbols),
+                sorted(failed)[:5],
+            )
         if not frames:
             raise DataNotFoundError("baostock", f"baostock 未返回 {symbols} 的分红派息数据")
         return pd.concat(frames, ignore_index=True)
@@ -583,14 +894,17 @@ class BaostockAdapter(BaseDataProvider):
         start_date = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
 
         frames = []
+        failed: set = set()  # OPEN-2026-0923-01：逐标的静默失败改为计数留痕（按标的去重）
         for code in symbols:
             bs_code = self._format_code(code)
             try:
                 rs = bs.query_forecast_report(code=bs_code, start_date=start_date, end_date=end_date)
             except Exception as e:
                 self._logger.debug(f"baostock query_forecast_report {code} 失败: {e}")
+                failed.add(code)
                 continue
             if rs is None or rs.error_code != "0":
+                failed.add(code)
                 continue
             rows = []
             while rs.next():
@@ -617,6 +931,15 @@ class BaostockAdapter(BaseDataProvider):
             keep = [c for c in keep if c in df.columns]
             frames.append(df[keep])
 
+        if failed:
+            # OPEN-2026-0923-01：失败标的不再无声消失（异常或 error_code!=0 都计数）
+            self._logger.warning(
+                "baostock get_forecast %d/%d 只标的近两年查询失败（示例: %s），"
+                "这些标的在本源按无数据处理，不足时由上层降级链补齐",
+                len(failed),
+                len(symbols),
+                sorted(failed)[:5],
+            )
         if not frames:
             raise DataNotFoundError("baostock", f"baostock 未返回 {symbols} 的业绩预告数据")
         return pd.concat(frames, ignore_index=True)
@@ -639,3 +962,54 @@ class BaostockAdapter(BaseDataProvider):
             return float(val)
         except Exception:
             return None
+
+    # ── D3 场内基金列表（REQ-2026-1014 v1.1 数据批次，2026-10-14）────────
+    # 活性验证：baostock 00.9.40 introspect 确认 query_daily_history_k_ETF 存在，
+    # 签名 (date='')＝「获取某日所有 ETF 日 K 线数据」（全市场截面，非单标的时序）。
+    # fund_etf_kline（按标的区间）不适用本接口——逐日循环 N 次不可行，K 线走 akshare
+    # fund_etf_hist_em 单源；本方法只服务 fund_etf_list 的行情快照降级位。
+
+    def get_fund_etf_list(self, trade_date: str = "", **kwargs) -> pd.DataFrame:
+        """全市场 ETF 日 K 快照（fund_etf_list 降级源）。
+
+        data_type: ``fund_etf_list``（无 symbol 维度，落 all.parquet）。
+
+        参数:
+            trade_date: 交易日 YYYY-MM-DD / YYYYMMDD；空 = 当日（盘前/非交易日
+                        上游返回空 → DataNotFoundError 可降级）。
+
+        返回:
+            DataFrame：code/date/open/high/low/close/volume/amount/...（rs.fields
+            为准，baostock 不提供基金名称列——名称列在 akshare 主源 fund_etf_spot_em）。
+
+        异常:
+            DataSourceError     —— 网络失败（_bs_query 内部已重试，fail-open 语义）
+            DataNotFoundError   —— 该日无 ETF 数据（非交易日/上游空）
+        """
+        self._ensure_login()
+        d = str(trade_date or "").replace("/", "")
+        if len(d) == 8 and d.isdigit():
+            d = f"{d[:4]}-{d[4:6]}-{d[6:]}"
+        try:
+            rs = (
+                self._bs_query(bs.query_daily_history_k_ETF, date=d)
+                if d
+                else self._bs_query(bs.query_daily_history_k_ETF)
+            )
+        except Exception as e:  # noqa: BLE001
+            raise DataSourceError("baostock", f"query_daily_history_k_ETF 失败: {e!r}") from e
+        rows = []
+        while rs.error_code == "0" and rs.next():
+            rows.append(rs.get_row_data())
+        if not rows:
+            raise DataNotFoundError(
+                "baostock",
+                f"query_daily_history_k_ETF({d or '当日'}) 返回空（非交易日/休市日？）",
+            )
+        df = pd.DataFrame(rows, columns=list(rs.fields))
+        # 数值列归一（baostock 返回全字符串）
+        for col in ("open", "high", "low", "close", "volume", "amount", "preclose"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        self._logger.info("baostock ETF 快照 %s: %d 行（fields=%s）", d or "当日", len(df), list(rs.fields))
+        return df

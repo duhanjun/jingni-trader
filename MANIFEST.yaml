@@ -1,0 +1,14 @@
+name: jingni-trader
+version: 1.0.0
+type: skill
+description: A股量化交易全流程主调度器。解析用户意图、管理投研阶段状态机、维护跨 Skill 上下文对象，编排七个子 Skill 完成从数据采集到绩效报告的全链路。
+dependencies:
+- name: jingni-datafeed
+  type: skill
+  version_range: '>=1.0.0'
+  compat_note: 数据接入引擎，提供 neodata 权威数据源与本地降级
+entry: SKILL.md
+content_hash: dd117bde29be473fb6eacf7653f5c8c570309a76f85c67665f60bfb56c7333f7
+upstream: duhanjun/jingni-trader
+published_commit: fb1bbe7a
+published_date: '2026-10-08'

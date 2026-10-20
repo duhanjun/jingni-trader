@@ -12,6 +12,7 @@
 - information_ratio 信息比率
 - 边界：空 Series / 单元素 / 全零
 """
+
 from __future__ import annotations
 
 import os
@@ -30,8 +31,7 @@ REPORTS_ENGINE_DIR = os.path.join(ROOT, "skills", "reports-engine")
 
 def _load_performance_metrics():
     """加载 reports-engine/scripts/optimizations/performance_metrics.py。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -40,7 +40,8 @@ def _load_performance_metrics():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)

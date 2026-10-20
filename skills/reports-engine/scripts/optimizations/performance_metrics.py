@@ -16,12 +16,13 @@ metrics - 扩展绩效指标库
   6. 回撤序列 (含持续期、修复期)
   7. 收益分布 (skew, kurtosis, VaR/CVaR)
 """
+
 from __future__ import annotations
 
 import math
 import logging
 from dataclasses import dataclass, field, asdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 import numpy as np
 import pandas as pd
@@ -35,6 +36,7 @@ TRADING_DAYS = 252
 # ============================================================================
 # 1. 基础收益与风险
 # ============================================================================
+
 
 def total_return(equity: pd.Series) -> float:
     if len(equity) < 2 or equity.iloc[0] == 0:
@@ -57,8 +59,7 @@ def annualized_vol(returns: pd.Series, trading_days: int = TRADING_DAYS) -> floa
     return float(returns.std() * np.sqrt(trading_days))
 
 
-def sharpe_ratio(returns: pd.Series, risk_free: float = 0.03,
-                 trading_days: int = TRADING_DAYS) -> float:
+def sharpe_ratio(returns: pd.Series, risk_free: float = 0.03, trading_days: int = TRADING_DAYS) -> float:
     vol = annualized_vol(returns, trading_days)
     if vol == 0 or not np.isfinite(vol):
         return 0.0
@@ -69,8 +70,7 @@ def sharpe_ratio(returns: pd.Series, risk_free: float = 0.03,
     return float(sr)
 
 
-def sortino_ratio(returns: pd.Series, risk_free: float = 0.03,
-                  trading_days: int = TRADING_DAYS) -> float:
+def sortino_ratio(returns: pd.Series, risk_free: float = 0.03, trading_days: int = TRADING_DAYS) -> float:
     """下行风险调整的 Sharpe"""
     downside = returns[returns < 0]
     if len(downside) < 2:
@@ -99,27 +99,28 @@ def calmar_ratio(equity: pd.Series, trading_days: int = TRADING_DAYS) -> float:
 # 2. 基准相关
 # ============================================================================
 
-def alpha_beta(returns: pd.Series, bench_returns: pd.Series,
-               risk_free: float = 0.03, trading_days: int = TRADING_DAYS) -> Tuple[float, float]:
+
+def alpha_beta(
+    returns: pd.Series, bench_returns: pd.Series, risk_free: float = 0.03, trading_days: int = TRADING_DAYS
+) -> Tuple[float, float]:
     """CAPM 回归: r_p - rf = alpha + beta * (r_b - rf) + eps"""
-    aligned = pd.concat([returns, bench_returns], axis=1, join='inner').dropna()
+    aligned = pd.concat([returns, bench_returns], axis=1, join="inner").dropna()
     if len(aligned) < 20:
         return 0.0, 0.0
-    aligned.columns = ['p', 'b']
-    aligned['ex_p'] = aligned['p'] - risk_free / trading_days
-    aligned['ex_b'] = aligned['b'] - risk_free / trading_days
-    cov = aligned[['ex_p', 'ex_b']].cov()
-    var_b = cov.loc['ex_b', 'ex_b']
+    aligned.columns = ["p", "b"]
+    aligned["ex_p"] = aligned["p"] - risk_free / trading_days
+    aligned["ex_b"] = aligned["b"] - risk_free / trading_days
+    cov = aligned[["ex_p", "ex_b"]].cov()
+    var_b = cov.loc["ex_b", "ex_b"]
     if var_b == 0 or np.isnan(var_b):
         return 0.0, 0.0
-    beta = float(cov.loc['ex_p', 'ex_b'] / var_b)
-    alpha_daily = aligned['ex_p'].mean() - beta * aligned['ex_b'].mean()
+    beta = float(cov.loc["ex_p", "ex_b"] / var_b)
+    alpha_daily = aligned["ex_p"].mean() - beta * aligned["ex_b"].mean()
     alpha_ann = float(alpha_daily * trading_days)
     return alpha_ann, beta
 
 
-def information_ratio(returns: pd.Series, bench_returns: pd.Series,
-                      trading_days: int = TRADING_DAYS) -> float:
+def information_ratio(returns: pd.Series, bench_returns: pd.Series, trading_days: int = TRADING_DAYS) -> float:
     """主动收益 / 跟踪误差"""
     diff = returns - bench_returns
     diff = diff.dropna()
@@ -133,18 +134,19 @@ def information_ratio(returns: pd.Series, bench_returns: pd.Series,
 
 def up_down_capture(returns: pd.Series, bench_returns: pd.Series) -> Tuple[float, float]:
     """上行捕获 / 下行捕获"""
-    df = pd.concat([returns, bench_returns], axis=1, join='inner').dropna()
-    df.columns = ['p', 'b']
-    up = df[df['b'] > 0]
-    dn = df[df['b'] < 0]
-    up_cap = (up['p'].mean() / up['b'].mean()) if len(up) > 0 and up['b'].mean() != 0 else 0.0
-    dn_cap = (dn['p'].mean() / dn['b'].mean()) if len(dn) > 0 and dn['b'].mean() != 0 else 0.0
+    df = pd.concat([returns, bench_returns], axis=1, join="inner").dropna()
+    df.columns = ["p", "b"]
+    up = df[df["b"] > 0]
+    dn = df[df["b"] < 0]
+    up_cap = (up["p"].mean() / up["b"].mean()) if len(up) > 0 and up["b"].mean() != 0 else 0.0
+    dn_cap = (dn["p"].mean() / dn["b"].mean()) if len(dn) > 0 and dn["b"].mean() != 0 else 0.0
     return float(up_cap), float(dn_cap)
 
 
 # ============================================================================
 # 3. 分布 / 极端风险
 # ============================================================================
+
 
 def var_cvar(returns: pd.Series, confidence: float = 0.95) -> Tuple[float, float]:
     """VaR / CVaR (历史法, 损失为正)"""
@@ -156,8 +158,7 @@ def var_cvar(returns: pd.Series, confidence: float = 0.95) -> Tuple[float, float
     return var, cvar
 
 
-def deflated_sharpe(observed_sharpe: float, n_trials: int, n_obs: int,
-                    skew: float = 0.0, kurt: float = 3.0) -> float:
+def deflated_sharpe(observed_sharpe: float, n_trials: int, n_obs: int, skew: float = 0.0, kurt: float = 3.0) -> float:
     """
     Deflated Sharpe Ratio (Bailey & Lopez de Prado, 2014)
     调整多重检验造成的 Sharpe 虚高。
@@ -172,9 +173,7 @@ def deflated_sharpe(observed_sharpe: float, n_trials: int, n_obs: int,
     if not np.isfinite(e_max_sharpe):
         return observed_sharpe
     # SE of Sharpe, 考虑偏度/峰度
-    var = ((1 + 0.5 * observed_sharpe ** 2
-            - skew * observed_sharpe
-            + (kurt - 3) / 4 * observed_sharpe ** 2) / (n_obs - 1))
+    var = (1 + 0.5 * observed_sharpe**2 - skew * observed_sharpe + (kurt - 3) / 4 * observed_sharpe**2) / (n_obs - 1)
     if var <= 0 or not np.isfinite(var):
         return float(observed_sharpe - e_max_sharpe)
     se = np.sqrt(var)
@@ -203,6 +202,7 @@ def expected_max_sharpe(n_trials: int, n_obs: int) -> float:
 # 4. 回撤细节
 # ============================================================================
 
+
 def drawdown_series(equity: pd.Series) -> pd.Series:
     if len(equity) < 2:
         return pd.Series(dtype=float)
@@ -212,8 +212,7 @@ def drawdown_series(equity: pd.Series) -> pd.Series:
 def drawdown_summary(equity: pd.Series) -> Dict[str, float]:
     """回撤事件统计: 总数 / 平均深度 / 最长持续 / 最长修复"""
     if len(equity) < 2:
-        return {"dd_count": 0, "avg_depth": 0.0, "max_duration": 0,
-                "max_recovery": 0, "max_depth": 0.0}
+        return {"dd_count": 0, "avg_depth": 0.0, "max_duration": 0, "max_recovery": 0, "max_depth": 0.0}
 
     dd = drawdown_series(equity)
     underwater = dd < 0
@@ -221,7 +220,7 @@ def drawdown_summary(equity: pd.Series) -> Dict[str, float]:
     events = []
     in_event = False
     start = 0
-    for i, v in enumerate(underunder := underwater.values if hasattr(underwater, 'values') else underwater):
+    for i, v in enumerate(underunder := underwater.values if hasattr(underwater, "values") else underwater):
         if v and not in_event:
             in_event = True
             start = i
@@ -232,16 +231,15 @@ def drawdown_summary(equity: pd.Series) -> Dict[str, float]:
         events.append((start, len(equity) - 1))
 
     if not events:
-        return {"dd_count": 0, "avg_depth": 0.0, "max_duration": 0,
-                "max_recovery": 0, "max_depth": 0.0}
+        return {"dd_count": 0, "avg_depth": 0.0, "max_duration": 0, "max_recovery": 0, "max_depth": 0.0}
 
-    depths = [dd.iloc[s:e + 1].min() for s, e in events]
+    depths = [dd.iloc[s : e + 1].min() for s, e in events]
     durations = [e - s + 1 for s, e in events]
     # 修复期: 回到前高的天数
     recoveries = []
     for s, e in events:
-        peak = equity.iloc[:s + 1].max()
-        post = equity.iloc[e + 1:]
+        peak = equity.iloc[: s + 1].max()
+        post = equity.iloc[e + 1 :]
         rec_idx = post[post >= peak].index
         if len(rec_idx) > 0:
             rec_pos = equity.index.get_loc(rec_idx[0])
@@ -261,6 +259,7 @@ def drawdown_summary(equity: pd.Series) -> Dict[str, float]:
 # ============================================================================
 # 5. 换手 / 行为指标
 # ============================================================================
+
 
 def turnover_stats(weights: pd.DataFrame) -> Dict[str, float]:
     """
@@ -283,8 +282,14 @@ def turnover_stats(weights: pd.DataFrame) -> Dict[str, float]:
 def trade_stats(trades: pd.DataFrame) -> Dict[str, float]:
     """从成交记录推导行为指标"""
     if trades.empty:
-        return {"total_trades": 0, "win_rate": 0.0, "profit_factor": 0.0,
-                "avg_holding_days": 0.0, "buy_count": 0, "sell_count": 0}
+        return {
+            "total_trades": 0,
+            "win_rate": 0.0,
+            "profit_factor": 0.0,
+            "avg_holding_days": 0.0,
+            "buy_count": 0,
+            "sell_count": 0,
+        }
     pnl = trades.get("pnl")
     if pnl is not None:
         wins = pnl[pnl > 0]
@@ -293,7 +298,9 @@ def trade_stats(trades: pd.DataFrame) -> Dict[str, float]:
         profit_factor = (
             wins.sum() / abs(losses.sum())
             if len(losses) > 0 and losses.sum() != 0
-            else float("inf") if len(wins) > 0 else 0.0
+            else float("inf")
+            if len(wins) > 0
+            else 0.0
         )
     else:
         win_rate = 0.0
@@ -335,14 +342,16 @@ def trade_stats(trades: pd.DataFrame) -> Dict[str, float]:
 # 6. 一次性计算全套指标
 # ============================================================================
 
+
 @dataclass
 class MetricReport:
     """所有绩效指标的结构化输出"""
+
     metrics: Dict[str, float] = field(default_factory=dict)
     drawdown: Dict[str, float] = field(default_factory=dict)
     trades: Dict[str, float] = field(default_factory=dict)
     turnover: Dict[str, float] = field(default_factory=dict)
-    benchmark: Optional[Dict[str, float]] = None  # alpha/beta/IR/capture
+    benchmark: Dict[str, float] | None = None  # alpha/beta/IR/capture
     n_trials: int = 1  # 用于 deflated_sharpe
 
     def to_dict(self) -> Dict[str, Any]:
@@ -352,9 +361,9 @@ class MetricReport:
 
 def full_report(
     equity: pd.Series,
-    trades: Optional[pd.DataFrame] = None,
-    weights: Optional[pd.DataFrame] = None,
-    benchmark_returns: Optional[pd.Series] = None,
+    trades: pd.DataFrame | None = None,
+    weights: pd.DataFrame | None = None,
+    benchmark_returns: pd.Series | None = None,
     risk_free: float = 0.03,
     n_trials: int = 1,
 ) -> MetricReport:
@@ -384,8 +393,7 @@ def full_report(
 
     # Deflated Sharpe
     metrics["deflated_sharpe"] = deflated_sharpe(
-        metrics["sharpe_ratio"], n_trials, len(returns),
-        skew=metrics["skewness"], kurt=metrics["kurtosis"]
+        metrics["sharpe_ratio"], n_trials, len(returns), skew=metrics["skewness"], kurt=metrics["kurtosis"]
     )
 
     report = MetricReport(
@@ -415,9 +423,11 @@ def full_report(
 # 7. CLI
 # ============================================================================
 
+
 def _cli():
     import argparse
     import json
+
     ap = argparse.ArgumentParser(description="metrics 自检")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()

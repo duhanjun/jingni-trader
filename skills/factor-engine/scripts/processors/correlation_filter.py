@@ -12,6 +12,7 @@
 - 与旧 ``FactorEngine.correlation_analysis`` 输出结构完全一致
 - 支持 polars 后端（透传 ``ctx.backend``）
 """
+
 from __future__ import annotations
 
 import logging
@@ -56,8 +57,18 @@ class CorrelationFilterProcessor(Processor):
             return [f for f in self.factor_names if f in df.columns]
         if ctx_factor_names := getattr(self, "_ctx_factor_names", None):
             return [f for f in ctx_factor_names if f in df.columns]
-        exclude = {"code", "date", "industry", "estimated_mv", "money_flow_raw",
-                   "ret_1d", "ret_5d", "ret_20d", "ret_60d", "turnover_5d"}
+        exclude = {
+            "code",
+            "date",
+            "industry",
+            "estimated_mv",
+            "money_flow_raw",
+            "ret_1d",
+            "ret_5d",
+            "ret_20d",
+            "ret_60d",
+            "turnover_5d",
+        }
         return [c for c in df.columns if c not in exclude]
 
     def __call__(self, df: pd.DataFrame, ctx: ProcessContext) -> pd.DataFrame:

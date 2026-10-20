@@ -21,6 +21,7 @@ LIVE 模式轻量 HTTP 状态服务（仅 TRADE_MODE=live 时激活）
 - 单次响应 < 200ms（直接读 account_state.json，无重计算）
 - CORS 头设为 *（防御性，同源时不需要）
 """
+
 from __future__ import annotations
 
 import json
@@ -29,7 +30,7 @@ import os
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 logger = logging.getLogger("reports-engine.status_server")
 
@@ -64,7 +65,7 @@ def load_account_state(account_state_path: str) -> Dict[str, Any]:
     if not account_state_path or not os.path.exists(account_state_path):
         return {}
     try:
-        with open(account_state_path, "r", encoding="utf-8") as f:
+        with open(account_state_path, encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
         logger.warning(f"读取 account_state.json 失败: {e}")
@@ -77,7 +78,7 @@ def load_trade_log_stats(audit_log_path: str) -> Dict[str, int]:
     if not audit_log_path or not os.path.exists(audit_log_path):
         return stats
     try:
-        with open(audit_log_path, "r", encoding="utf-8") as f:
+        with open(audit_log_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -99,7 +100,7 @@ def load_trade_log_stats(audit_log_path: str) -> Dict[str, int]:
 def build_snapshot(
     account_state_path: str,
     audit_log_path: str,
-    execution_dir: Optional[str] = None,
+    execution_dir: str | None = None,
     max_daily_loss_ratio: float = 0.02,
     max_single_order_ratio: float = 0.10,
     max_order_frequency: int = 2,
@@ -124,9 +125,7 @@ def build_snapshot(
     risk_metrics = {
         "daily_loss_ratio": daily_loss_ratio,
         "daily_loss_threshold": max_daily_loss_ratio,
-        "daily_loss_usage": (
-            abs(daily_loss_ratio) / max_daily_loss_ratio if max_daily_loss_ratio > 0 else 0
-        ),
+        "daily_loss_usage": (abs(daily_loss_ratio) / max_daily_loss_ratio if max_daily_loss_ratio > 0 else 0),
         "max_single_order_ratio": max_single_order_ratio,
         "max_order_frequency": max_order_frequency,
     }
@@ -177,6 +176,7 @@ class _SnapshotHandler(BaseHTTPRequestHandler):
             self._send_html(html)
         elif path == "/api/health":
             import time
+
             self._send_json(200, {"status": "ok", "ts": time.time()})
         elif path == "/api/snapshot":
             if self._snapshot_builder is None:
@@ -217,7 +217,7 @@ class StatusServer:
         max_daily_loss_ratio: float = 0.02,
         max_single_order_ratio: float = 0.10,
         max_order_frequency: int = 2,
-        snapshot_builder: Optional[Any] = None,
+        snapshot_builder: Any | None = None,
     ) -> None:
         self._account_state_path = account_state_path
         self._audit_log_path = audit_log_path
@@ -227,10 +227,10 @@ class StatusServer:
         self._max_order_frequency = max_order_frequency
         self._custom_snapshot_builder = snapshot_builder  # 自定义数据源（如 xtquant 实时拉取）
 
-        self._server: Optional[HTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
+        self._server: HTTPServer | None = None
+        self._thread: threading.Thread | None = None
         self._port: int = 0
-        self._handler_cls: Optional[type] = None  # 保留引用以便 set_report_html
+        self._handler_cls: type | None = None  # 保留引用以便 set_report_html
 
     @property
     def port(self) -> int:
@@ -274,10 +274,7 @@ class StatusServer:
             return self._port
 
         # 探测端口
-        if self._requested_port > 0:
-            port = self._requested_port
-        else:
-            port = _find_free_port()
+        port = self._requested_port if self._requested_port > 0 else _find_free_port()
 
         # 构建-handler 类，注入 snapshot builder
         class _BoundHandler(_SnapshotHandler):

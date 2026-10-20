@@ -10,6 +10,7 @@
 - scripts/templates/live_polling.py: render_live_block, build_polling_script
 - build_execution_report 的 LIVE 模式集成路径
 """
+
 from __future__ import annotations
 
 import json
@@ -37,7 +38,8 @@ def _load_status_modules():
 
     init_py = os.path.join(REPORTS_SCRIPTS, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[REPORTS_SCRIPTS],
     )
     pkg = ilu.module_from_spec(spec)
@@ -125,12 +127,17 @@ class TestBuildSnapshot:
         """有 account_state.json 时应正确读取。"""
         mod, _ = _load_status_modules()
         state_path = tmp_path / "account_state.json"
-        state_path.write_text(json.dumps({
-            "nav": 1050000,
-            "available_cash": 50000,
-            "start_of_day_nav": 1000000,
-            "positions": {"000001.SZ": {"volume": 1000, "avg_cost": 10}},
-        }), encoding="utf-8")
+        state_path.write_text(
+            json.dumps(
+                {
+                    "nav": 1050000,
+                    "available_cash": 50000,
+                    "start_of_day_nav": 1000000,
+                    "positions": {"000001.SZ": {"volume": 1000, "avg_cost": 10}},
+                }
+            ),
+            encoding="utf-8",
+        )
         snap = mod.build_snapshot(str(state_path), "")
         assert snap["account_snapshot"]["nav"] == 1050000
         # 日亏损率 = (1050000 - 1000000) / 1000000 = 0.05
@@ -365,11 +372,11 @@ class TestLivePolling:
         _, polling = _load_status_modules()
         script = polling.build_polling_script(port=8000, poll_interval=5)
         # fetch 使用相对路径（STATUS_BASE 为空字符串）
-        assert "STATUS_BASE = \"\"" in script
+        assert 'STATUS_BASE = ""' in script
         assert "fetch(STATUS_BASE + '/api/snapshot'" in script
         # 不应在 fetch 调用中出现绝对 URL
         assert "fetch('http://127.0.0.1" not in script
-        assert "fetch(\"http://127.0.0.1" not in script
+        assert 'fetch("http://127.0.0.1' not in script
 
     def test_build_polling_script_has_error_catch(self):
         """AC-8: 轮询脚本应 catch 错误，不抛 JS 异常。"""
@@ -468,11 +475,11 @@ class TestBuildExecutionReportLiveMode:
         assert "status-lamp" in html
         assert "POLL_INTERVAL = 3" in html
         # 同源设计：fetch 使用相对路径，不出现绝对 URL 作为 fetch 目标
-        assert "STATUS_BASE = \"\"" in html
+        assert 'STATUS_BASE = ""' in html
         assert "fetch(STATUS_BASE + '/api/snapshot'" in html
         # 注释中保留端口信息（供调试），但不作为 fetch 目标
         assert "fetch('http://127.0.0.1" not in html
-        assert "fetch(\"http://127.0.0.1" not in html
+        assert 'fetch("http://127.0.0.1' not in html
 
     def test_live_mode_with_explicit_disable_uses_static(self):
         """enable_live_polling=False 显式禁用时应使用静态状态条。"""

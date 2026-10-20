@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """报告插件框架（Report Plugin）。
 
 通过将每份报告封装为 plugins/<plugin_id>/ 下的自包含文件夹

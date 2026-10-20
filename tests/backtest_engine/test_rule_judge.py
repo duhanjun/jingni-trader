@@ -13,12 +13,12 @@
 - 阈值环境变量覆盖
 - config 构造函数覆盖
 """
+
 from __future__ import annotations
 
 import os
 import sys
 import importlib.util as ilu
-from unittest import mock
 
 import pytest
 import pandas as pd
@@ -36,8 +36,7 @@ SCRIPTS_DIR = os.path.join(BACKTEST_ENGINE_DIR, "scripts")
 
 def _load_rule_judge_module():
     """显式加载 backtest-engine/scripts/rule_judge.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -45,7 +44,8 @@ def _load_rule_judge_module():
     init_py = os.path.join(SCRIPTS_DIR, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[SCRIPTS_DIR],
         )
         pkg = ilu.module_from_spec(spec)
@@ -71,6 +71,7 @@ def _load_rule_judge_module():
 # ============================================================================
 # 辅助：构造合成 metrics / equity_curve
 # ============================================================================
+
 
 def _make_metrics(sharpe=1.2, calmar=0.8, mdd=-0.2) -> dict:
     """构造通过五硬门的 metrics（默认值全过）"""
@@ -121,6 +122,7 @@ def _make_volatile_equity_curve(n_days: int = 600, seed: int = 42) -> pd.DataFra
 # ============================================================================
 # 单元测试：五硬门各自 pass/fail
 # ============================================================================
+
 
 @pytest.mark.skill_backtest_engine
 @pytest.mark.unit
@@ -197,6 +199,7 @@ class TestRuleJudgeGates:
 # 单元测试：分段边界
 # ============================================================================
 
+
 @pytest.mark.skill_backtest_engine
 @pytest.mark.unit
 class TestRuleJudgeSegmentBoundary:
@@ -244,6 +247,7 @@ class TestRuleJudgeSegmentBoundary:
 # ============================================================================
 # 单元测试：阈值覆盖
 # ============================================================================
+
 
 @pytest.mark.skill_backtest_engine
 @pytest.mark.unit
@@ -296,6 +300,7 @@ class TestRuleJudgeThresholdOverride:
 # ============================================================================
 # 单元测试：Verdict.to_dict
 # ============================================================================
+
 
 @pytest.mark.skill_backtest_engine
 @pytest.mark.unit

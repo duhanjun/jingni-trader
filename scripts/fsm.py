@@ -14,11 +14,12 @@
 环境变量：
 - QUANT_FSM_STRICT_MODE: 严格模式（默认 true），false 时非法转移仅 warning
 """
+
 from __future__ import annotations
 
 import logging
 import os
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Set
 
 logger = logging.getLogger("fsm")
 
@@ -41,9 +42,17 @@ STATE_FAILED = "FAILED"
 STATE_MANUAL_ATTENTION = "MANUAL_ATTENTION"
 
 ALL_STATES: Set[str] = {
-    STATE_INITIALIZED, STATE_DATA, STATE_FACTOR, STATE_MODEL,
-    STATE_BACKTEST, STATE_PORTFOLIO, STATE_EXECUTION, STATE_REPORT,
-    STATE_DEGRADED, STATE_FAILED, STATE_MANUAL_ATTENTION,
+    STATE_INITIALIZED,
+    STATE_DATA,
+    STATE_FACTOR,
+    STATE_MODEL,
+    STATE_BACKTEST,
+    STATE_PORTFOLIO,
+    STATE_EXECUTION,
+    STATE_REPORT,
+    STATE_DEGRADED,
+    STATE_FAILED,
+    STATE_MANUAL_ATTENTION,
 }
 
 # 终态
@@ -61,8 +70,14 @@ def _build_allowed_transitions() -> Dict[str, List[str]]:
     """
     # 主路径（有序）
     main_path = [
-        STATE_INITIALIZED, STATE_DATA, STATE_FACTOR, STATE_MODEL,
-        STATE_BACKTEST, STATE_PORTFOLIO, STATE_EXECUTION, STATE_REPORT,
+        STATE_INITIALIZED,
+        STATE_DATA,
+        STATE_FACTOR,
+        STATE_MODEL,
+        STATE_BACKTEST,
+        STATE_PORTFOLIO,
+        STATE_EXECUTION,
+        STATE_REPORT,
     ]
     transitions: Dict[str, List[str]] = {}
 
@@ -75,19 +90,38 @@ def _build_allowed_transitions() -> Dict[str, List[str]]:
 
     # 任何非终态 → DEGRADED / FAILED / MANUAL_ATTENTION
     for state in NON_TERMINAL_STATES:
-        transitions.setdefault(state, []).extend([
-            STATE_DEGRADED, STATE_FAILED, STATE_MANUAL_ATTENTION,
-        ])
+        transitions.setdefault(state, []).extend(
+            [
+                STATE_DEGRADED,
+                STATE_FAILED,
+                STATE_MANUAL_ATTENTION,
+            ]
+        )
 
     # DEGRADED（非终态）可恢复
     # 业务意图：阶段失败转入 DEGRADED 后，允许继续向后执行（带降级标记），
     # 而非强制终止。典型场景：PORTFOLIO 失败 → DEGRADED → 仍可进入 EXECUTION
     # 完成后续阶段并产出报告（OPEN-2026-020 修复：原出边缺 EXECUTION 导致级联红灯）。
+    #
+    # P0-B/Critical-1（2026-08-28）：本 FSM 只描述「状态机层面是否允许转移」，
+    # 不含模式语义。live 实盘下的 DEGRADED→EXECUTION 拦截已上提到
+    # engine.py::_should_abort_degraded_execution（保留 FSM 可转移，由管线层
+    # 按 TRADE_MODE 判定 fail-closed）。理由：FSM 构造期读取环境变量会固化
+    # 运行期切换，与 execution 侧 config 实时读取的既有纪律相悖（参见二期
+    # LIVE_DAILY_LOSS_CHECK 开关设计）。故此处不动，仅补注释说明分层。
     transitions[STATE_DEGRADED] = [
-        STATE_EXECUTION,   # 降级后继续向后执行（带降级标记，不阻断后续阶段）
-        STATE_REPORT,      # 跳过失败阶段直接报告
-        STATE_FAILED,      # 无法恢复 → 失败
-        STATE_DATA,        # 恢复到前置阶段重试
+        # P1-4（2026-10-15）补 PORTFOLIO 出边：归因管线
+        #   DATA→FACTOR→PORTFOLIO→EXECUTION→REPORT 中 FACTOR 失败转
+        #   DEGRADED 后下一阶段是 PORTFOLIO——OPEN-2026-020 只补了
+        #   EXECUTION，PORTFOLIO 漏网 → DEGRADED→PORTFOLIO 非法转移
+        #   → 管线 break，降级契约链在归因管线上从未走通（E2E 实测）。
+        #   PORTFOLIO 非下单阶段，无 live fail-closed 面（该拦截在管线层
+        #   _should_abort_degraded_execution，仅管 EXECUTION）。
+        STATE_PORTFOLIO,  # 降级后继续向后执行（带降级标记）
+        STATE_EXECUTION,  # 降级后继续向后执行（带降级标记，不阻断后续阶段）
+        STATE_REPORT,  # 跳过失败阶段直接报告
+        STATE_FAILED,  # 无法恢复 → 失败
+        STATE_DATA,  # 恢复到前置阶段重试
         STATE_FACTOR,
         STATE_MODEL,
         STATE_BACKTEST,
@@ -114,7 +148,7 @@ class DailyFSM:
         fsm.transition("DATA", "BACKTEST")       # 非法 → raise
     """
 
-    def __init__(self, strict: Optional[bool] = None):
+    def __init__(self, strict: bool | None = None):
         """构造函数。
 
         参数：
@@ -123,7 +157,9 @@ class DailyFSM:
         """
         if strict is None:
             strict = os.environ.get("QUANT_FSM_STRICT_MODE", "true").lower() in (
-                "1", "true", "yes",
+                "1",
+                "true",
+                "yes",
             )
         self.strict = strict
         self.current: str = STATE_INITIALIZED
@@ -180,7 +216,7 @@ class DailyFSM:
         logger.debug(f"FSM 转移: {current}→{target}")
         return target
 
-    def is_terminal(self, state: Optional[str] = None) -> bool:
+    def is_terminal(self, state: str | None = None) -> bool:
         """判断是否终态"""
         s = state or self.current
         return s in TERMINAL_STATES
@@ -200,29 +236,35 @@ INCIDENT_RESOLVED = "RESOLVED"
 INCIDENT_FAILED = "FAILED"
 
 INCIDENT_STATES: Set[str] = {
-    INCIDENT_DETECTED, INCIDENT_CLASSIFIED, INCIDENT_RETRYING,
-    INCIDENT_DEGRADED, INCIDENT_MANUAL_ATTENTION,
-    INCIDENT_RESOLVED, INCIDENT_FAILED,
+    INCIDENT_DETECTED,
+    INCIDENT_CLASSIFIED,
+    INCIDENT_RETRYING,
+    INCIDENT_DEGRADED,
+    INCIDENT_MANUAL_ATTENTION,
+    INCIDENT_RESOLVED,
+    INCIDENT_FAILED,
 }
 
 INCIDENT_TERMINAL: Set[str] = {
-    INCIDENT_RESOLVED, INCIDENT_MANUAL_ATTENTION, INCIDENT_FAILED,
+    INCIDENT_RESOLVED,
+    INCIDENT_MANUAL_ATTENTION,
+    INCIDENT_FAILED,
 }
 
 _INCIDENT_TRANSITIONS: Dict[str, List[str]] = {
     INCIDENT_DETECTED: [INCIDENT_CLASSIFIED],
     INCIDENT_CLASSIFIED: [
-        INCIDENT_RETRYING,      # 可重试
-        INCIDENT_DEGRADED,      # 降级
+        INCIDENT_RETRYING,  # 可重试
+        INCIDENT_DEGRADED,  # 降级
         INCIDENT_MANUAL_ATTENTION,  # 需人工
-        INCIDENT_RESOLVED,      # 直接解决
-        INCIDENT_FAILED,        # 无法解决
+        INCIDENT_RESOLVED,  # 直接解决
+        INCIDENT_FAILED,  # 无法解决
     ],
     INCIDENT_RETRYING: [
-        INCIDENT_CLASSIFIED,    # 重试回路：回到分类判断
-        INCIDENT_RESOLVED,      # 重试成功
-        INCIDENT_DEGRADED,      # 重试失败 → 降级
-        INCIDENT_FAILED,        # 重试失败 → 失败
+        INCIDENT_CLASSIFIED,  # 重试回路：回到分类判断
+        INCIDENT_RESOLVED,  # 重试成功
+        INCIDENT_DEGRADED,  # 重试失败 → 降级
+        INCIDENT_FAILED,  # 重试失败 → 失败
     ],
     INCIDENT_DEGRADED: [
         INCIDENT_RESOLVED,
@@ -263,24 +305,18 @@ class IncidentFSM:
 
         # 终态禁止转移
         if current in INCIDENT_TERMINAL:
-            raise ValueError(
-                f"Incident 终态禁止转移: {current}→{target}"
-            )
+            raise ValueError(f"Incident 终态禁止转移: {current}→{target}")
 
         allowed = _INCIDENT_TRANSITIONS.get(current, [])
         if target not in allowed:
-            raise ValueError(
-                f"illegal incident transition: {current}→{target}"
-            )
+            raise ValueError(f"illegal incident transition: {current}→{target}")
 
         # 重试计数
         if current == INCIDENT_CLASSIFIED and target == INCIDENT_RETRYING:
             self.retry_count += 1
             if self.retry_count > self.max_retries:
                 # 超过重试上限 → 强制降级
-                logger.warning(
-                    f"Incident 重试上限({self.max_retries})，转入 DEGRADED"
-                )
+                logger.warning(f"Incident 重试上限({self.max_retries})，转入 DEGRADED")
                 self.current = INCIDENT_DEGRADED
                 self.history.append({"from": current, "to": INCIDENT_DEGRADED})
                 return INCIDENT_DEGRADED

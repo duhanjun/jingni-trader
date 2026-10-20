@@ -20,9 +20,8 @@
 - snapshot.js 必须与 HTML 在同目录或子目录（Chrome 在 file:// 下拒绝跨目录）
 - 首次加载多 1-2 秒延迟（script 标签加载比 fetch 稍慢）
 """
-from __future__ import annotations
 
-from typing import Any, Dict
+from __future__ import annotations
 
 
 def build_jsonp_polling_script(

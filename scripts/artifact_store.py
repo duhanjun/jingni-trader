@@ -32,6 +32,7 @@ run_manifest 结构（PRD P1-3.6）：
 - 旧产物（无 manifest）读取时不校验，记 warning（向后兼容）
 - 现有 ctx.artifacts 字典结构保留，仅新增 sidecar manifest 文件
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -40,7 +41,7 @@ import logging
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 logger = logging.getLogger("artifact_store")
 
@@ -90,7 +91,7 @@ def write_artifact(
     name: str,
     data: Any,
     output_dir: str,
-    inputs: Optional[List[str]] = None,
+    inputs: List[str] | None = None,
     version: str = DEFAULT_VERSION,
 ) -> str:
     """写入产物 + sidecar manifest（PRD P1-3.2）。
@@ -125,16 +126,20 @@ def write_artifact(
         for inp_path in inputs:
             try:
                 inp_sha = compute_sha256(inp_path)
-                inputs_manifest.append({
-                    "name": os.path.basename(inp_path),
-                    "sha256": inp_sha,
-                })
+                inputs_manifest.append(
+                    {
+                        "name": os.path.basename(inp_path),
+                        "sha256": inp_sha,
+                    }
+                )
             except (FileNotFoundError, IsADirectoryError) as e:
                 logger.warning(f"write_artifact: 跳过 input {inp_path}: {e}")
-                inputs_manifest.append({
-                    "name": os.path.basename(inp_path),
-                    "sha256": "",
-                })
+                inputs_manifest.append(
+                    {
+                        "name": os.path.basename(inp_path),
+                        "sha256": "",
+                    }
+                )
 
     # 写 manifest
     manifest = {
@@ -176,17 +181,15 @@ def read_artifact(name: str, output_dir: str) -> Tuple[Any, Dict]:
         raise FileNotFoundError(f"read_artifact: 产物不存在: {artifact_path}")
 
     # 读产物
-    with open(artifact_path, "r", encoding="utf-8") as f:
+    with open(artifact_path, encoding="utf-8") as f:
         data = json.load(f)
 
     # 读 manifest（向后兼容：无 manifest 时只 warning）
     if not os.path.exists(manifest_path):
-        logger.warning(
-            f"read_artifact: 产物 {name} 无 sidecar manifest，跳过 sha256 校验"
-        )
+        logger.warning(f"read_artifact: 产物 {name} 无 sidecar manifest，跳过 sha256 校验")
         return data, {}
 
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
 
     # 校验 sha256
@@ -194,8 +197,7 @@ def read_artifact(name: str, output_dir: str) -> Tuple[Any, Dict]:
     expected_sha = manifest.get("sha256", "")
     if expected_sha and actual_sha != expected_sha:
         raise ValueError(
-            f"read_artifact: sha256 不匹配 (产物 {name}): "
-            f"expected={expected_sha[:12]}..., actual={actual_sha[:12]}..."
+            f"read_artifact: sha256 不匹配 (产物 {name}): expected={expected_sha[:12]}..., actual={actual_sha[:12]}..."
         )
 
     return data, manifest
@@ -207,7 +209,7 @@ def generate_run_manifest(
     start_at: str,
     end_at: str,
     stages: List[Dict[str, Any]],
-    inputs_sha256: Optional[Dict[str, str]] = None,
+    inputs_sha256: Dict[str, str] | None = None,
 ) -> str:
     """生成 run_manifest.json（PRD P1-3.6）。
 
@@ -257,5 +259,5 @@ def load_run_manifest(run_dir: str) -> Dict[str, Any]:
     manifest_path = os.path.join(run_dir, "run_manifest.json")
     if not os.path.exists(manifest_path):
         raise FileNotFoundError(f"run_manifest.json 不存在: {manifest_path}")
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         return json.load(f)

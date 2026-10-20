@@ -23,32 +23,7 @@ import pytest
 # tests/master/ → tests/ → <skill 根>
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 PRODUCT_INSTALL = SKILL_ROOT / "install.py"
-
-
-def _resolve_shared_install() -> Path:
-    """定位 _shared 树的 install.py。
-
-    原实现硬编码 SKILL_ROOT.parents[2]/ir/_shared（假定仓库副本布局
-    core/skills/jingni-tech/jingni-trader）。主目录布局（d:/codebuddy/jingni-trader）
-    层级更浅，parents[2] 会 IndexError。改为：
-      ① 遍历 SKILL_ROOT 各祖先（越界安全）找 core/ir/_shared
-      ② 回退 SKILL_ROOT 的父目录兄弟（d:/codebuddy/jingni-agents）
-      ③ 均未命中则返回原路径（由调用侧的 skipif 守卫处理）
-    """
-    rel = Path("ir") / "_shared" / "skills" / "jingni-trader" / "install.py"
-    rel_core = Path("core") / "ir" / "_shared" / "skills" / "jingni-trader" / "install.py"
-    for base in list(SKILL_ROOT.parents)[:4]:
-        for cand_rel in (rel, rel_core):
-            cand = base / cand_rel
-            if cand.exists():
-                return cand
-    sibling = SKILL_ROOT.parent / "jingni-agents" / rel_core
-    if sibling.exists():
-        return sibling
-    return SKILL_ROOT.parent / rel if len(SKILL_ROOT.parents) > 0 else Path("ir") / "_shared"
-
-
-SHARED_INSTALL = _resolve_shared_install()
+SHARED_INSTALL = SKILL_ROOT.parents[2] / "ir" / "_shared" / "skills" / "jingni-trader" / "install.py"
 
 DEFAULT_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 ALIYUN_MIRROR = "https://mirrors.aliyun.com/pypi/simple"
@@ -112,9 +87,7 @@ class TestArgParsing:
         assert args.dry_run is False
 
     def test_parses_index_url_and_requirements(self, install_mod):
-        args = install_mod.parse_args(
-            ["--index-url", ALIYUN_MIRROR, "--requirements", "requirements.txt", "--dry-run"]
-        )
+        args = install_mod.parse_args(["--index-url", ALIYUN_MIRROR, "--requirements", "requirements.txt", "--dry-run"])
         assert args.index_url == ALIYUN_MIRROR
         assert args.requirements == "requirements.txt"
         assert args.dry_run is True
@@ -232,6 +205,12 @@ class TestMainFlow:
         class _P:
             returncode = 0
 
+        # OPEN-2026-1008-11 起 main() 在安装成功后执行核心依赖 import 体检。
+        # 本测试语义是「pip 成功 → main 返回 0」的流程验证，与当前机器真实
+        # 安装态解耦（真机可能缺任一核心包，体检正确报 rc=3 属另一用例覆盖，
+        # 见 test_install_dependency_check.py），故此处 mock 体检为通过。
+        monkeypatch.setattr(install_mod, "check_core_imports", lambda: (True, []))
+        monkeypatch.setattr(install_mod, "check_tilde_orphans", lambda: [])
         monkeypatch.setattr(install_mod.subprocess, "run", lambda *a, **k: _P())
         rc = install_mod.main([])
         assert rc == 0
@@ -249,6 +228,9 @@ class TestMainFlow:
             return _P()
 
         monkeypatch.delenv("PIP_INDEX_URL", raising=False)
+        # 同上：流程/参数验证与真实安装态解耦，mock 体检通过。
+        monkeypatch.setattr(install_mod, "check_core_imports", lambda: (True, []))
+        monkeypatch.setattr(install_mod, "check_tilde_orphans", lambda: [])
         monkeypatch.setattr(install_mod.subprocess, "run", _capture)
         assert install_mod.main([]) == 0
         cmd = seen["cmd"]
@@ -280,3 +262,34 @@ class TestDualTreeConsistency:
         for root in (SKILL_ROOT, SHARED_INSTALL.parent):
             assert (root / "install.sh").is_file(), f"缺 install.sh: {root}"
             assert (root / "install.bat").is_file(), f"缺 install.bat: {root}"
+
+
+@pytest.mark.skill_master
+@pytest.mark.unit
+class TestPythonVersionGate:
+    """OPEN-2026-0925-01：install.py 须校验 Python 最低版本并给出明确提示（不动 pip）。"""
+
+    def test_version_ok_passes_through(self, install_mod, capsys):
+        """当前环境（>=3.10）应通过版本门禁并继续进入安装流程。"""
+        rc = install_mod.main(["--dry-run"])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "jingni-trader 依赖安装" in out
+
+    def test_version_too_low_blocks_with_hint(self, install_mod, capsys):
+        """模拟 Python 3.9：应在任何 pip 行为前拦截，给出明确缺失提示并返回 2。"""
+        install_mod.check_python_version = lambda: (False, "3.9.0")
+        rc = install_mod.main(["--dry-run"])
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "低于 jingni-trader 要求的最低版本" in err
+        assert "3.10" in err
+
+    def test_both_trees_expose_version_gate(self):
+        """产品树与共享树的 install.py 均提供版本门禁常量与函数且保持一致。"""
+        shared = _load_install(SHARED_INSTALL, "jt_install_shared_gate")
+        product = _load_install(PRODUCT_INSTALL, "jt_install_product_gate")
+        for mod in (shared, product):
+            assert mod.MIN_PYTHON >= (3, 10)
+            assert callable(mod.check_python_version)
+        assert shared.MIN_PYTHON == product.MIN_PYTHON

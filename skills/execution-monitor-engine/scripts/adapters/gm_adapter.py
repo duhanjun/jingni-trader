@@ -2,8 +2,10 @@
 掘金量化(GM)交易执行适配器
 支持掘金终端实盘/仿真交易接口
 """
-import logging
-from typing import Dict, List, Optional, Any
+
+from __future__ import annotations
+
+from typing import Dict, List, Any
 import pandas as pd
 
 from ..base.base_executor import BaseExecutor
@@ -39,6 +41,7 @@ class GMExecutor(BaseExecutor):
             return True
         try:
             import gm.api as gm
+
             self._gm = gm
             mode = (TRADE_MODE or "paper").lower()
             # 1. 设置 token
@@ -75,9 +78,7 @@ class GMExecutor(BaseExecutor):
                         if mode == "live"
                         else "请确认仿真账户(访问账户)已开通且可直连仿真服务器"
                     )
-                    self._logger.error(
-                        f"掘金交易通道未就绪(错误 {msg.strip()}，当前模式={mode}): {hint}"
-                    )
+                    self._logger.error(f"掘金交易通道未就绪(错误 {msg.strip()}，当前模式={mode}): {hint}")
                 else:
                     self._logger.warning(f"掘金 get_cash 探测异常: {e}")
                 self._available = False
@@ -109,11 +110,13 @@ class GMExecutor(BaseExecutor):
             cash = self._gm.get_cash()
             if cash is None:
                 return {}
+
             # 兼容对象属性与字典访问(字段名: nav/available/market_value/frozen)
             def _get(obj, key, default=0):
                 if isinstance(obj, dict):
                     return obj.get(key, default)
                 return getattr(obj, key, default)
+
             return {
                 "total_assets": float(_get(cash, "nav", 0)),
                 "available_cash": float(_get(cash, "available", 0)),
@@ -125,13 +128,49 @@ class GMExecutor(BaseExecutor):
             self._logger.error(f"查询账户失败: {e}")
             return {}
 
+    def get_quotes(self, codes: List[str]) -> Dict[str, Dict[str, float]]:
+        """实时行情快照（gm.current）。
+
+        P0-B/Critical-2：live 下单取价来源。取不到返回空 dict，由引擎层
+        fail-closed 拒单——不臆造价格、不回落历史收盘价。
+
+        字段口径（gm.current 返回 list[dict]）：
+          price     最新价（可能为 0，视为无效）
+          open/high/low       当日开高低
+          pre_close 昨收（涨跌停判定基准）
+          cum_volume          当日累计成交量（0 视为无成交/停牌）
+        """
+        if not self._available or not codes:
+            return {}
+        try:
+            ticks = self._gm.current(",".join(codes)) or []
+        except Exception as e:  # noqa: BLE001 - 行情通道异常须降级为空而非抛出
+            self._logger.error(f"获取实时行情失败: {e}")
+            return {}
+
+        quotes: Dict[str, Dict[str, float]] = {}
+        for t in ticks:
+            if not isinstance(t, dict):
+                continue
+            code = t.get("symbol") or t.get("code")
+            if not code:
+                continue
+            last = float(t.get("price") or 0)
+            vol = float(t.get("cum_volume") or 0)
+            quotes[code] = {
+                "last": last,
+                "open": float(t.get("open") or 0),
+                "high": float(t.get("high") or 0),
+                "low": float(t.get("low") or 0),
+                "pre_close": float(t.get("pre_close") or 0),
+                "volume": vol,
+                # 无成交或最新价为 0 → 判定不可交易（停牌/未开盘），引擎层据此拒单
+                "paused": bool(vol <= 0 or last <= 0),
+            }
+        return quotes
+
     def send_order(
-        self,
-        code: str,
-        side: str,
-        volume: int,
-        price: Optional[float] = None,
-        order_type: str = "limit"
+        self, code: str, side: str, volume: int, price: float | None = None, order_type: str = "limit"
     ) -> Dict[str, Any]:
         """
         发送订单
@@ -162,23 +201,13 @@ class GMExecutor(BaseExecutor):
 
             if order_type == "market":
                 order = self._gm.order_volume(
-                    symbol=symbol,
-                    volume=volume,
-                    side=gm_side,
-                    order_type=order_style,
-                    position_effect=1
+                    symbol=symbol, volume=volume, side=gm_side, order_type=order_style, position_effect=1
                 )
             else:
                 if price is None:
-                    return {"success": False, "error": "限价单必须指定价格",
-                            "code": code, "side": side}
+                    return {"success": False, "error": "限价单必须指定价格", "code": code, "side": side}
                 order = self._gm.order_volume(
-                    symbol=symbol,
-                    volume=volume,
-                    side=gm_side,
-                    order_type=order_style,
-                    position_effect=1,
-                    price=price
+                    symbol=symbol, volume=volume, side=gm_side, order_type=order_style, position_effect=1, price=price
                 )
 
             # 兼容掘金返回 dict 或 order 对象（.get 仅 dict 可用）
@@ -186,6 +215,7 @@ class GMExecutor(BaseExecutor):
                 if isinstance(obj, dict):
                     return obj.get(key, default)
                 return getattr(obj, key, default)
+
             return {
                 "success": True,
                 "order_id": _g(order, "cl_ord_id", ""),
@@ -208,10 +238,14 @@ class GMExecutor(BaseExecutor):
         if not self._available:
             return {"success": False, "error": "掘金终端未连接", "order_id": order_id}
         try:
-            self._gm.order_cancel([{
-                "cl_ord_id": order_id,
-                "account_id": self._account_id or GM_ACCOUNT_ID,
-            }])
+            self._gm.order_cancel(
+                [
+                    {
+                        "cl_ord_id": order_id,
+                        "account_id": self._account_id or GM_ACCOUNT_ID,
+                    }
+                ]
+            )
             return {"success": True, "order_id": order_id, "status": "cancelled"}
         except Exception as e:
             self._logger.error(f"撤单失败 {order_id}: {e}")
@@ -229,31 +263,31 @@ class GMExecutor(BaseExecutor):
             for pos in positions:
                 # 兼容对象属性访问与字典访问
                 if isinstance(pos, dict):
-                    data.append({
-                        "code": pos.get("symbol", ""),
-                        "volume": pos.get("volume", 0),
-                        "available_volume": pos.get("available", 0),
-                        "avg_cost": pos.get("vwap", 0),
-                        "market_value": pos.get("market_value", 0),
-                    })
+                    data.append(
+                        {
+                            "code": pos.get("symbol", ""),
+                            "volume": pos.get("volume", 0),
+                            "available_volume": pos.get("available", 0),
+                            "avg_cost": pos.get("vwap", 0),
+                            "market_value": pos.get("market_value", 0),
+                        }
+                    )
                 else:
-                    data.append({
-                        "code": getattr(pos, "symbol", str(pos)),
-                        "volume": getattr(pos, "volume", 0),
-                        "available_volume": getattr(pos, "available", 0),
-                        "avg_cost": getattr(pos, "vwap", 0),
-                        "market_value": getattr(pos, "market_value", 0),
-                    })
+                    data.append(
+                        {
+                            "code": getattr(pos, "symbol", str(pos)),
+                            "volume": getattr(pos, "volume", 0),
+                            "available_volume": getattr(pos, "available", 0),
+                            "avg_cost": getattr(pos, "vwap", 0),
+                            "market_value": getattr(pos, "market_value", 0),
+                        }
+                    )
             return pd.DataFrame(data)
         except Exception as e:
             self._logger.error(f"查询持仓失败: {e}")
             return pd.DataFrame(columns=["code", "volume", "available_volume", "avg_cost", "market_value"])
 
-    def sync_positions(
-        self,
-        target_weights: Dict[str, float],
-        prices: Dict[str, float]
-    ) -> List[Dict]:
+    def sync_positions(self, target_weights: Dict[str, float], prices: Dict[str, float]) -> List[Dict]:
         """
         同步目标仓位
 
@@ -279,10 +313,7 @@ class GMExecutor(BaseExecutor):
 
             current_positions = self.query_positions()
             if not current_positions.empty:
-                current_holdings = dict(zip(
-                    current_positions["code"],
-                    current_positions["volume"]
-                ))
+                current_holdings = dict(zip(current_positions["code"], current_positions["volume"], strict=False))
             else:
                 current_holdings = {}
 

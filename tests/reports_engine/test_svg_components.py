@@ -10,11 +10,11 @@
 
 关键路径：颜色色阶、数据缺失容错、SVG 结构正确性
 """
+
 from __future__ import annotations
 
 import os
 import sys
-from unittest import mock
 
 import pytest
 
@@ -33,7 +33,8 @@ def _load_svg_module():
     init_py = os.path.join(REPORTS_SCRIPTS, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[REPORTS_SCRIPTS],
         )
         pkg = ilu.module_from_spec(spec)
@@ -119,9 +120,7 @@ class TestRenderRingChart:
     def test_color_override(self):
         """color_override 应覆盖自动色阶。"""
         mod = _load_svg_module()
-        result = mod.render_ring_chart(
-            value=0.5, threshold=1.0, color_override="#abcdef"
-        )
+        result = mod.render_ring_chart(value=0.5, threshold=1.0, color_override="#abcdef")
         assert "#abcdef" in result
 
     def test_zero_threshold_returns_zero_ratio(self):
@@ -206,17 +205,13 @@ class TestRenderMetricCard:
     def test_card_with_subvalue(self):
         """带副数值的卡片。"""
         mod = _load_svg_module()
-        result = mod.render_metric_card(
-            title="账户净值", value="100,000.00", subvalue="较昨日 +1.5%"
-        )
+        result = mod.render_metric_card(title="账户净值", value="100,000.00", subvalue="较昨日 +1.5%")
         assert "较昨日" in result
 
     def test_card_with_custom_color(self):
         """自定义颜色应生效。"""
         mod = _load_svg_module()
-        result = mod.render_metric_card(
-            title="测试", value="123", color="#ff0000"
-        )
+        result = mod.render_metric_card(title="测试", value="123", color="#ff0000")
         assert "#ff0000" in result
 
 
@@ -228,9 +223,7 @@ class TestRenderAlertItem:
     def test_od_severity_uses_danger_color(self):
         """od 严重度应使用红色。"""
         mod = _load_svg_module()
-        result = mod.render_alert_item(
-            severity="od", title="止损触发", detail="日亏损 -3%"
-        )
+        result = mod.render_alert_item(severity="od", title="止损触发", detail="日亏损 -3%")
         assert mod.COLORS["danger"] in result
         assert "止损触发" in result
 
@@ -249,9 +242,7 @@ class TestRenderAlertItem:
     def test_with_suggestion(self):
         """带建议操作的告警项。"""
         mod = _load_svg_module()
-        result = mod.render_alert_item(
-            severity="od", title="止损", suggestion="暂停下单"
-        )
+        result = mod.render_alert_item(severity="od", title="止损", suggestion="暂停下单")
         assert "建议" in result
         assert "暂停下单" in result
 

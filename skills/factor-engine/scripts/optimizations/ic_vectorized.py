@@ -33,8 +33,11 @@ Edge cases handled
 - ``pearson`` with constant cross-section returns NaN (matches scipy).
 - ``spearman`` ties are broken via average rank, matching pandas default.
 """
+
+from __future__ import annotations
+
 import logging
-from typing import Dict, List, Optional, Union
+from typing import Dict, List
 
 import numpy as np
 import pandas as pd
@@ -50,9 +53,9 @@ logger = logging.getLogger("ic_vectorized")
 def ic_series_pearson(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series] = None,
+    dates: pd.Series | None = None,
     min_obs: int = 10,
-    backend: Optional[str] = None,
+    backend: str | None = None,
 ) -> pd.Series:
     """Vectorized Pearson IC across cross-sections.
 
@@ -67,6 +70,7 @@ def ic_series_pearson(
         ``None`` 时使用环境变量 ``QUANT_FACTOR_BACKEND`` 默认值。
     """
     from . import resolve_backend
+
     actual = resolve_backend(backend)
     if actual == "polars":
         try:
@@ -79,9 +83,9 @@ def ic_series_pearson(
 def ic_series_spearman(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series] = None,
+    dates: pd.Series | None = None,
     min_obs: int = 10,
-    backend: Optional[str] = None,
+    backend: str | None = None,
 ) -> pd.Series:
     """Vectorized Rank IC across cross-sections.
 
@@ -90,6 +94,7 @@ def ic_series_spearman(
     cross-product so the per-group work stays in C.
     """
     from . import resolve_backend
+
     actual = resolve_backend(backend)
     if actual == "polars":
         try:
@@ -107,7 +112,7 @@ def ic_series_spearman(
 def _ic_pearson_pandas(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series],
+    dates: pd.Series | None,
     min_obs: int,
 ) -> pd.Series:
     f, r, d = _align(factor, forward_ret, dates)
@@ -131,7 +136,7 @@ def _ic_pearson_pandas(
 def _ic_spearman_pandas(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series],
+    dates: pd.Series | None,
     min_obs: int,
 ) -> pd.Series:
     f, r, d = _align(factor, forward_ret, dates)
@@ -162,7 +167,7 @@ def _ic_spearman_pandas(
 def _ic_pearson_polars(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series],
+    dates: pd.Series | None,
     min_obs: int,
 ) -> pd.Series:
     """polars 多线程 Pearson IC 实现。
@@ -184,20 +189,24 @@ def _ic_pearson_polars(
 
     result = (
         pdf.lazy()
-        .with_columns([
-            (pl.col("f") - pl.col("f").mean().over("d")).alias("fx"),
-            (pl.col("r") - pl.col("r").mean().over("d")).alias("rx"),
-        ])
+        .with_columns(
+            [
+                (pl.col("f") - pl.col("f").mean().over("d")).alias("fx"),
+                (pl.col("r") - pl.col("r").mean().over("d")).alias("rx"),
+            ]
+        )
         .with_columns((pl.col("fx") * pl.col("rx")).alias("_num"))
         .with_columns((pl.col("fx") * pl.col("fx")).alias("_df"))
         .with_columns((pl.col("rx") * pl.col("rx")).alias("_dr"))
         .group_by("d")
-        .agg([
-            pl.col("_num").sum().alias("num"),
-            pl.col("_df").sum().alias("df"),
-            pl.col("_dr").sum().alias("dr"),
-            pl.len().alias("n"),
-        ])
+        .agg(
+            [
+                pl.col("_num").sum().alias("num"),
+                pl.col("_df").sum().alias("df"),
+                pl.col("_dr").sum().alias("dr"),
+                pl.len().alias("n"),
+            ]
+        )
         .filter(pl.col("n") >= min_obs)
         .with_columns((pl.col("num") / (pl.col("df") * pl.col("dr")).sqrt()).alias("ic"))
         # 过滤掉分母为 0 的截面（constant cross-section → NaN）
@@ -219,7 +228,7 @@ def _ic_pearson_polars(
 def _ic_spearman_polars(
     factor: pd.Series,
     forward_ret: pd.Series,
-    dates: Optional[pd.Series],
+    dates: pd.Series | None,
     min_obs: int,
 ) -> pd.Series:
     """polars 多线程 Rank IC 实现。
@@ -241,24 +250,30 @@ def _ic_spearman_polars(
     result = (
         pdf.lazy()
         # rank("average") 对应 pandas method="average"
-        .with_columns([
-            pl.col("f").rank("average").over("d").alias("rf"),
-            pl.col("r").rank("average").over("d").alias("rr"),
-        ])
-        .with_columns([
-            (pl.col("rf") - pl.col("rf").mean().over("d")).alias("fx"),
-            (pl.col("rr") - pl.col("rr").mean().over("d")).alias("rx"),
-        ])
+        .with_columns(
+            [
+                pl.col("f").rank("average").over("d").alias("rf"),
+                pl.col("r").rank("average").over("d").alias("rr"),
+            ]
+        )
+        .with_columns(
+            [
+                (pl.col("rf") - pl.col("rf").mean().over("d")).alias("fx"),
+                (pl.col("rr") - pl.col("rr").mean().over("d")).alias("rx"),
+            ]
+        )
         .with_columns((pl.col("fx") * pl.col("rx")).alias("_num"))
         .with_columns((pl.col("fx") * pl.col("fx")).alias("_df"))
         .with_columns((pl.col("rx") * pl.col("rx")).alias("_dr"))
         .group_by("d")
-        .agg([
-            pl.col("_num").sum().alias("num"),
-            pl.col("_df").sum().alias("df"),
-            pl.col("_dr").sum().alias("dr"),
-            pl.len().alias("n"),
-        ])
+        .agg(
+            [
+                pl.col("_num").sum().alias("num"),
+                pl.col("_df").sum().alias("df"),
+                pl.col("_dr").sum().alias("dr"),
+                pl.len().alias("n"),
+            ]
+        )
         .filter(pl.col("n") >= min_obs)
         .with_columns((pl.col("num") / (pl.col("df") * pl.col("dr")).sqrt()).alias("ic"))
         .filter((pl.col("df") > 0) & (pl.col("dr") > 0))
@@ -291,7 +306,14 @@ def ic_summary(ic: pd.Series) -> Dict[str, float]:
             "ic_t_stat": 0.0,
         }
     mean = float(ic.mean())
-    std = float(ic.std(ddof=0))
+    # std 口径统一（2026-10-14 因子分析三期前置必修）：全库 IC 统计一律用
+    # 样本口径 ddof=1 —— 与 processors/ic_analysis.py（pandas .std() 默认）、
+    # ic_analysis_v2.calc_ic_stats、ic_decay.ICDecayAnalyzer 三处一致。
+    # 此前 ddof=0（总体口径）会让同一 IC 序列在向量化版与 processors 版
+    # 渲染出两个不相等的 ic_std，同屏两数打架。测试钉：
+    # tests/factor_engine/test_processors/test_ic_phase3_wiring.py::
+    # test_ic_summary_std_uses_sample_ddof1（F1 小单 2026-10-14 坐标更正）。
+    std = float(ic.std(ddof=1))
     ir = mean / std if std > 0 else 0.0
     pos = float((ic > 0).mean())
     n = len(ic)
@@ -311,7 +333,7 @@ def ic_analysis_batch(
     factor_names: List[str],
     ic_type: str = "normal",
     min_obs: int = 10,
-    backend: Optional[str] = None,
+    backend: str | None = None,
 ) -> Dict[str, Dict]:
     """Compute per-factor IC summaries in one pass.
 

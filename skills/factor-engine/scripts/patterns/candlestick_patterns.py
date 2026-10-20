@@ -9,12 +9,14 @@ TA-Lib CDL 函数返回值约定：
     -100 : 识别到看跌形态
     0    : 无形态信号
 """
+
 from typing import List, Dict
 import numpy as np
 import pandas as pd
 
 try:
     import talib
+
     HAS_TALIB = True
 except ImportError:
     HAS_TALIB = False
@@ -432,8 +434,7 @@ class CandlestickPatternRecognizer:
         """
         if df.empty:
             return pd.DataFrame(
-                columns=["date", "pattern_name", "signal",
-                         "chinese_name", "signal_type", "reliability"]
+                columns=["date", "pattern_name", "signal", "chinese_name", "signal_type", "reliability"]
             )
 
         required_cols = ["open", "high", "low", "close"]
@@ -465,29 +466,27 @@ class CandlestickPatternRecognizer:
 
             pattern_def = PATTERN_DEFINITIONS[pattern_name]
             for i in nonzero_idx:
-                results.append({
-                    "date": dates[i],
-                    "pattern_name": pattern_name,
-                    "signal": int(signals[i]),
-                    "chinese_name": pattern_def["name"],
-                    "signal_type": pattern_def["signal"],
-                    "reliability": pattern_def["reliability"],
-                })
+                results.append(
+                    {
+                        "date": dates[i],
+                        "pattern_name": pattern_name,
+                        "signal": int(signals[i]),
+                        "chinese_name": pattern_def["name"],
+                        "signal_type": pattern_def["signal"],
+                        "reliability": pattern_def["reliability"],
+                    }
+                )
 
         if not results:
             return pd.DataFrame(
-                columns=["date", "pattern_name", "signal",
-                         "chinese_name", "signal_type", "reliability"]
+                columns=["date", "pattern_name", "signal", "chinese_name", "signal_type", "reliability"]
             )
 
         result_df = pd.DataFrame(results)
-        result_df = result_df.sort_values(
-            ["date", "pattern_name"]
-        ).reset_index(drop=True)
+        result_df = result_df.sort_values(["date", "pattern_name"]).reset_index(drop=True)
         return result_df
 
-    def recognize_recent(self, df: pd.DataFrame,
-                         lookback: int = 20) -> List[Dict]:
+    def recognize_recent(self, df: pd.DataFrame, lookback: int = 20) -> List[Dict]:
         """返回最近 N 个交易日检测到的形态
 
         参数:
@@ -506,13 +505,10 @@ class CandlestickPatternRecognizer:
         recent_dates = set(df_sorted["date"].iloc[-n:].values)
 
         recent = all_patterns[all_patterns["date"].isin(recent_dates)]
-        recent = recent.sort_values("date", ascending=False).reset_index(
-            drop=True
-        )
+        recent = recent.sort_values("date", ascending=False).reset_index(drop=True)
         return recent.to_dict("records")
 
-    def summarize_signals(self, df: pd.DataFrame,
-                          lookback: int = 60) -> Dict:
+    def summarize_signals(self, df: pd.DataFrame, lookback: int = 60) -> Dict:
         """汇总最近 N 个交易日的形态信号统计
 
         参数:
@@ -541,9 +537,7 @@ class CandlestickPatternRecognizer:
         recent_dates = set(df_sorted["date"].iloc[-n:].values)
 
         recent = all_patterns[all_patterns["date"].isin(recent_dates)]
-        recent = recent.sort_values("date", ascending=False).reset_index(
-            drop=True
-        )
+        recent = recent.sort_values("date", ascending=False).reset_index(drop=True)
 
         bullish_count = int((recent["signal"] > 0).sum())
         bearish_count = int((recent["signal"] < 0).sum())

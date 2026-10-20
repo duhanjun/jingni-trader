@@ -26,13 +26,14 @@
   逻辑方向实际是正确的（return 高于 -阈值 即未超亏 → 放行），
   本次不改动该方向，仅在其基础上增加滞回 / fail-open / 持久化 / 滚动评估。
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import os
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 
 import numpy as np
 
@@ -66,7 +67,7 @@ class CircuitBreakerV2:
         rolling_window: int = 5,
         min_samples: int = 3,
         max_order_frequency: int = 5,
-        state_path: Optional[str] = None,
+        state_path: str | None = None,
     ):
         if recover_threshold <= -daily_loss_limit:
             raise ValueError(
@@ -83,7 +84,7 @@ class CircuitBreakerV2:
         # 运行时状态
         self.tripped: bool = False
         self.trip_reason: str = ""
-        self.trip_time: Optional[float] = None
+        self.trip_time: float | None = None
         self.last_order_times: List[float] = []
         self.daily_returns: List[float] = []  # 滚动窗口内的日收益序列
 
@@ -99,8 +100,8 @@ class CircuitBreakerV2:
         current_nav: float,
         start_of_day_nav: float,
         order_value: float,
-        prices: Optional[Dict[str, float]] = None,
-        positions_value: Optional[float] = None,
+        prices: Dict[str, float] | None = None,
+        positions_value: float | None = None,
     ) -> Dict[str, Any]:
         """检查是否允许下单。
 
@@ -116,30 +117,24 @@ class CircuitBreakerV2:
                     return {
                         "allowed": False,
                         "reason": f"断路中（{self.trip_reason}），尚未满足恢复条件 "
-                                  f"(需 ROI >= {self.recover_threshold:.2%})",
+                        f"(需 ROI >= {self.recover_threshold:.2%})",
                     }
 
             # 单日亏损检查（保留旧版正确逻辑 + 滞回保护）
-            daily_return = (
-                (current_nav - start_of_day_nav) / start_of_day_nav
-                if start_of_day_nav > 0 else 0.0
-            )
+            daily_return = (current_nav - start_of_day_nav) / start_of_day_nav if start_of_day_nav > 0 else 0.0
             if daily_return < -self.daily_loss_limit:
-                self._trip(
-                    f"单日亏损 {daily_return:.2%} 超过阈值 -{self.daily_loss_limit:.2%}"
-                )
+                self._trip(f"单日亏损 {daily_return:.2%} 超过阈值 -{self.daily_loss_limit:.2%}")
                 return {"allowed": False, "reason": self.trip_reason}
 
             # 滚动窗口多日亏损检查（新增，借鉴多日断路器设计）
             self.daily_returns.append(daily_return)
             if len(self.daily_returns) > self.rolling_window:
-                self.daily_returns = self.daily_returns[-self.rolling_window:]
+                self.daily_returns = self.daily_returns[-self.rolling_window :]
             if len(self.daily_returns) >= self.min_samples:
                 rolling_roi = float(np.prod([1 + r for r in self.daily_returns]) - 1)
                 if rolling_roi < -self.daily_loss_limit:
                     self._trip(
-                        f"滚动 {len(self.daily_returns)} 日 ROI {rolling_roi:.2%} "
-                        f"超过阈值 -{self.daily_loss_limit:.2%}"
+                        f"滚动 {len(self.daily_returns)} 日 ROI {rolling_roi:.2%} 超过阈值 -{self.daily_loss_limit:.2%}"
                     )
                     return {"allowed": False, "reason": self.trip_reason}
 
@@ -171,10 +166,7 @@ class CircuitBreakerV2:
 
     def _should_recover(self, current_nav: float, start_of_day_nav: float) -> bool:
         """判断是否满足恢复条件（滞回：恢复阈值与触发阈值不同）。"""
-        daily_return = (
-            (current_nav - start_of_day_nav) / start_of_day_nav
-            if start_of_day_nav > 0 else 0.0
-        )
+        daily_return = (current_nav - start_of_day_nav) / start_of_day_nav if start_of_day_nav > 0 else 0.0
         # 单日恢复：当日收益 >= recover_threshold
         if daily_return >= self.recover_threshold:
             return True
@@ -229,7 +221,7 @@ class CircuitBreakerV2:
 
     def load_state(self):
         try:
-            with open(self.state_path, "r", encoding="utf-8") as f:
+            with open(self.state_path, encoding="utf-8") as f:
                 state = json.load(f)
             self.tripped = state.get("tripped", False)
             self.trip_reason = state.get("trip_reason", "")

@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from pydantic import ValidationError
 
@@ -119,6 +121,79 @@ class TestExecutionReportV1:
                 orders_failed=0,
                 mode="future",  # 非法值
             )
+
+
+# ============================================================================
+# ExecutionReportV1 降级分支契约（OPEN-2026-1008-06）
+# ============================================================================
+
+
+class TestExecutionReportV1DegradeContract:
+    """OPEN-2026-1008-06：降级分支三键（degraded/degrade_reason/run_id）契约。
+
+    execution-monitor-engine/engine.py L799-835 降级分支实际产出 degraded /
+    degrade_reason / run_id，本 schema 漏声明会导致 extra="forbid" 下每次降级触发
+    soft-warning 噪声。新增字段须：降级 payload 校验通过且无告警、向后兼容（缺省仍有效）。
+    """
+
+    def test_degrade_branch_payload_valid(self):
+        from scripts.schemas import ExecutionReportV1, validate_payload
+
+        payload = {
+            "version": "ExecutionReportV1",
+            "orders_executed": 0,
+            "orders_failed": 0,
+            "account_snapshot": {"nav": 100000.0, "cash": 100000.0, "positions": {}},
+            "mode": "paper",
+            "degraded": True,
+            "degrade_reason": "目标权重文件（PORTFOLIO 产物）缺失，无交易可执行",
+            "run_id": "run-2026-1008-001",
+            "ledger_written": False,
+            "ledger_path": "/tmp/ledger.json",
+        }
+        is_valid, err = validate_payload(payload, ExecutionReportV1)
+        assert is_valid, f"降级 payload 应符合契约: {err}"
+
+    def test_degrade_branch_no_warning(self, caplog):
+        from scripts.schemas import ExecutionReportV1, safe_validate_payload
+
+        payload = {
+            "version": "ExecutionReportV1",
+            "orders_executed": 0,
+            "orders_failed": 0,
+            "mode": "paper",
+            "degraded": True,
+            "degrade_reason": "目标权重文件缺失",
+            "run_id": "run-001",
+        }
+        with caplog.at_level(logging.WARNING, logger="schemas"):
+            result = safe_validate_payload(payload, ExecutionReportV1, stage="EXECUTION")
+        assert result is payload, "safe_validate_payload 返回原始 payload"
+        warns = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not warns, f"降级 payload 不应触发 schema 告警: {[r.message for r in warns]}"
+
+    def test_executionreport_declares_degrade_fields(self):
+        from scripts.schemas import ExecutionReportV1
+
+        fields = ExecutionReportV1.model_fields
+        for f in ("degraded", "degrade_reason", "run_id"):
+            assert f in fields, f"ExecutionReportV1 必须声明字段 {f}（否则降级 payload 触发 extra=forbid 噪声）"
+        assert fields["degraded"].default is False
+        assert fields["degrade_reason"].default is None
+        assert fields["run_id"].default is None
+
+    def test_backward_compat_without_degrade_fields(self):
+        """不携带三键的旧 payload 仍应通过（带默认值，向后兼容）。"""
+        from scripts.schemas import ExecutionReportV1, validate_payload
+
+        payload = {
+            "version": "ExecutionReportV1",
+            "orders_executed": 2,
+            "orders_failed": 0,
+            "mode": "paper",
+        }
+        is_valid, err = validate_payload(payload, ExecutionReportV1)
+        assert is_valid, f"缺省降级字段的旧 payload 应仍有效: {err}"
 
 
 # ============================================================================

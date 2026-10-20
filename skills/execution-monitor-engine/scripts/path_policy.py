@@ -11,6 +11,9 @@
 环境变量（统一 QUANT_ 前缀）：
 - QUANT_FROZEN_PATHS_EXTRA：追加 frozen core 路径（不覆盖默认 6 项）
 """
+
+from __future__ import annotations
+
 import fnmatch
 import json
 import logging
@@ -18,7 +21,7 @@ import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import List, Set
 
 logger = logging.getLogger("path-policy")
 
@@ -33,12 +36,12 @@ logger = logging.getLogger("path-policy")
 # jingni-trader 适配：无 scripts/real_broker 和 schemas/ 目录，
 # 映射为 execution-monitor-engine 的实盘 adapter + 各 skill engine.py 入口
 FROZEN_PATHS: List[str] = [
-    "skills/execution-monitor-engine/scripts/adapters/gm_adapter.py",       # gm 实盘下单
+    "skills/execution-monitor-engine/scripts/adapters/gm_adapter.py",  # gm 实盘下单
     "skills/execution-monitor-engine/scripts/adapters/xtquant_adapter.py",  # xtquant 实盘下单
-    "skills/execution-monitor-engine/engine.py",                            # 执行引擎入口
-    "skills/portfolio-risk-engine/scripts/cost.py",                         # 成本模型
-    "engine.py",                                                             # 主调度入口
-    "skills/backtest-engine/engine.py",                                     # 回测引擎入口
+    "skills/execution-monitor-engine/engine.py",  # 执行引擎入口
+    "skills/portfolio-risk-engine/scripts/cost.py",  # 成本模型
+    "engine.py",  # 主调度入口
+    "skills/backtest-engine/engine.py",  # 回测引擎入口
 ]
 
 
@@ -58,10 +61,11 @@ def get_frozen_paths() -> List[str]:
 # P0-4.1 路径校验函数
 # ============================================================================
 
+
 def validate_changed_paths(
     changed: List[str],
-    allowed: Optional[List[str]] = None,
-    forbidden: Optional[List[str]] = None,
+    allowed: List[str] | None = None,
+    forbidden: List[str] | None = None,
 ) -> List[str]:
     """校验变更路径列表，返回违规路径列表（空列表表示合规）。
 
@@ -116,6 +120,7 @@ def validate_changed_paths(
 # ============================================================================
 # P0-4.3 GitChangeTracker
 # ============================================================================
+
 
 class GitChangeTracker:
     """git status 快照与 diff 工具。
@@ -205,11 +210,12 @@ class GitChangeTracker:
 # P0-4.5 审计日志
 # ============================================================================
 
+
 def audit_path_violation(
     violator: str,
     violations: List[str],
     rejected: bool = True,
-    audit_dir: Optional[str] = None,
+    audit_dir: str | None = None,
 ) -> None:
     """写入路径违规审计日志（JSONL）。
 
@@ -234,9 +240,7 @@ def audit_path_violation(
     try:
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        logger.warning(
-            f"路径违规审计: violator={violator}, violations={violations}, rejected={rejected}"
-        )
+        logger.warning(f"路径违规审计: violator={violator}, violations={violations}, rejected={rejected}")
     except Exception as e:
         logger.error(f"审计日志写入失败: {e}")
 
@@ -245,10 +249,11 @@ def audit_path_violation(
 # P0-4.4 双重校验入口
 # ============================================================================
 
+
 def guard_llm_write(
     changed_paths: List[str],
     violator: str = "reports-engine",
-    allowed: Optional[List[str]] = None,
+    allowed: List[str] | None = None,
 ) -> List[str]:
     """LLM 写文件前的前置校验（PRD P0-4.4 前置）。
 
@@ -314,8 +319,6 @@ def post_run_guard(tracker: GitChangeTracker, violator: str = "unknown") -> None
         if violations:
             # 退出兜底无法 raise，仅记 critical 审计
             audit_path_violation(violator, violations, rejected=False)
-            logger.critical(
-                f"退出兜底检测到 frozen core 改动（无法拦截）: {violations}"
-            )
+            logger.critical(f"退出兜底检测到 frozen core 改动（无法拦截）: {violations}")
     except Exception as e:
         logger.warning(f"退出兜底校验异常: {e}")

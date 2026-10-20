@@ -103,6 +103,7 @@ python engine.py context.json
 ```
 
 ## Alphalens 因子分析报告
+> **免责声明**：仅模拟、绝不下单、不构成投资建议。本模块输出为历史数据的回测与模拟研究，不代客下单、不承诺收益。
 
 ### 模块
 
@@ -144,7 +145,8 @@ if is_alphalens_enabled():
 
 #### `generate_full_report(factor_data, output_dir, factor_name) -> Optional[Dict[str, str]]`
 
-生成完整 alphalens 报告（4 PNG + 1 HTML + 1 JSON）。需 `alphalens-reloaded` 已安装。
+生成 alphalens 原生全量报告（4 PNG + 1 HTML + 1 JSON）。需 `alphalens-reloaded` 已安装，
+且仅非 Windows 平台显式设 `QUANT_ALPHALENS_NATIVE=1` 时走此路径（Windows 恒走方案 C：指标 JSON+精简 HTML，无 PNG）。
 
 **参数：**
 - `factor_data`: `to_alphalens_format` 返回的 MultiIndex DataFrame

@@ -13,6 +13,7 @@
 - IC Decay（多 lag 扫描）
 - 相关性分析（10 因子矩阵）
 """
+
 from __future__ import annotations
 
 import importlib
@@ -20,7 +21,6 @@ import importlib.util
 import os
 import sys
 import time
-from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -39,11 +39,7 @@ FACTOR_ENGINE_DIR = os.path.join(ROOT, "skills", "factor-engine")
 @pytest.fixture
 def fe_optimizations_env():
     """临时注册 factor-engine 的 scripts 包到 sys.modules。"""
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -51,9 +47,7 @@ def fe_optimizations_env():
     scripts_dir = os.path.join(FACTOR_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = importlib.util.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = importlib.util.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = importlib.util.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -133,20 +127,24 @@ def test_perf_ic_pearson(fe_optimizations_env, caplog):
 
     # 构造 IC 输入：factor + 1d forward return
     df = df.sort_values(["code", "date"]).copy()
-    df["fwd_1d"] = df.groupby("code")["close"].transform(
-        lambda x: x.shift(-1) / x - 1.0
-    )
+    df["fwd_1d"] = df.groupby("code")["close"].transform(lambda x: x.shift(-1) / x - 1.0)
     valid = df[["factor_0", "fwd_1d", "date"]].dropna()
 
     _, t_pd = _timeit(
         ic_mod.ic_series_pearson,
-        valid["factor_0"], valid["fwd_1d"], valid["date"],
-        min_obs=10, backend="pandas",
+        valid["factor_0"],
+        valid["fwd_1d"],
+        valid["date"],
+        min_obs=10,
+        backend="pandas",
     )
     s_pl, t_pl = _timeit(
         ic_mod.ic_series_pearson,
-        valid["factor_0"], valid["fwd_1d"], valid["date"],
-        min_obs=10, backend="polars",
+        valid["factor_0"],
+        valid["fwd_1d"],
+        valid["date"],
+        min_obs=10,
+        backend="polars",
     )
 
     speedup = (t_pd - t_pl) / t_pd * 100 if t_pd > 0 else 0
@@ -155,9 +153,7 @@ def test_perf_ic_pearson(fe_optimizations_env, caplog):
     # polars 应能正常输出
     assert len(s_pl) > 0, "polars 输出不应为空"
     # polars 不应显著慢于 pandas（允许 50% 容差，CI 噪音）
-    assert t_pl <= t_pd * 1.5, (
-        f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
-    )
+    assert t_pl <= t_pd * 1.5, f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
 
 
 @pytest.mark.skill_factor_engine
@@ -170,29 +166,31 @@ def test_perf_ic_spearman(fe_optimizations_env, caplog):
     df = _make_bench_panel(n_days=200, n_stocks=500, n_factors=3)
 
     df = df.sort_values(["code", "date"]).copy()
-    df["fwd_1d"] = df.groupby("code")["close"].transform(
-        lambda x: x.shift(-1) / x - 1.0
-    )
+    df["fwd_1d"] = df.groupby("code")["close"].transform(lambda x: x.shift(-1) / x - 1.0)
     valid = df[["factor_0", "fwd_1d", "date"]].dropna()
 
     _, t_pd = _timeit(
         ic_mod.ic_series_spearman,
-        valid["factor_0"], valid["fwd_1d"], valid["date"],
-        min_obs=10, backend="pandas",
+        valid["factor_0"],
+        valid["fwd_1d"],
+        valid["date"],
+        min_obs=10,
+        backend="pandas",
     )
     s_pl, t_pl = _timeit(
         ic_mod.ic_series_spearman,
-        valid["factor_0"], valid["fwd_1d"], valid["date"],
-        min_obs=10, backend="polars",
+        valid["factor_0"],
+        valid["fwd_1d"],
+        valid["date"],
+        min_obs=10,
+        backend="polars",
     )
 
     speedup = (t_pd - t_pl) / t_pd * 100 if t_pd > 0 else 0
     print(f"\n[Spearman IC] pandas={t_pd:.3f}s polars={t_pl:.3f}s speedup={speedup:.1f}%")
 
     assert len(s_pl) > 0
-    assert t_pl <= t_pd * 1.5, (
-        f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
-    )
+    assert t_pl <= t_pd * 1.5, f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
 
 
 @pytest.mark.skill_factor_engine
@@ -210,15 +208,21 @@ def test_perf_neutralize(fe_optimizations_env, caplog):
 
     _, t_pd = _timeit(
         neu_mod.neutralize_factor,
-        df.copy(), factor_names,
-        neutralize_mcap=True, neutralize_industry=True,
-        min_count=30, backend="pandas",
+        df.copy(),
+        factor_names,
+        neutralize_mcap=True,
+        neutralize_industry=True,
+        min_count=30,
+        backend="pandas",
     )
     df_pl, t_pl = _timeit(
         neu_mod.neutralize_factor,
-        df.copy(), factor_names,
-        neutralize_mcap=True, neutralize_industry=True,
-        min_count=30, backend="polars",
+        df.copy(),
+        factor_names,
+        neutralize_mcap=True,
+        neutralize_industry=True,
+        min_count=30,
+        backend="polars",
     )
 
     speedup = (t_pd - t_pl) / t_pd * 100 if t_pd > 0 else 0
@@ -229,9 +233,7 @@ def test_perf_neutralize(fe_optimizations_env, caplog):
         assert f"{f}_neutral" in df_pl.columns
 
     # 中性化通常能看到明显加速，断言 polars 不慢于 pandas
-    assert t_pl <= t_pd * 1.2, (
-        f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
-    )
+    assert t_pl <= t_pd * 1.2, f"polars 显著慢于 pandas: pandas={t_pd:.3f}s polars={t_pl:.3f}s"
 
 
 @pytest.mark.skill_factor_engine
@@ -249,12 +251,8 @@ def test_perf_ic_decay(fe_optimizations_env, caplog):
 
     analyzer = decay_mod.ICDecayAnalyzer(min_lag=1, max_lag=5, min_cross_size=30)
 
-    res_pd, t_pd = _timeit(
-        analyzer.calc_ic_decay, df, "factor_0", backend="pandas"
-    )
-    res_pl, t_pl = _timeit(
-        analyzer.calc_ic_decay, df, "factor_0", backend="polars"
-    )
+    res_pd, t_pd = _timeit(analyzer.calc_ic_decay, df, "factor_0", backend="pandas")
+    res_pl, t_pl = _timeit(analyzer.calc_ic_decay, df, "factor_0", backend="polars")
 
     speedup = (t_pd - t_pl) / t_pd * 100 if t_pd > 0 else 0
     print(f"\n[IC Decay] pandas={t_pd:.3f}s polars={t_pl:.3f}s speedup={speedup:.1f}%")
@@ -281,13 +279,17 @@ def test_perf_correlation(fe_optimizations_env, caplog):
 
     res_pd, t_pd = _timeit(
         corr_mod.correlation_analysis,
-        df.copy(), factor_names=factor_names,
-        max_correlation=0.99, backend="pandas",
+        df.copy(),
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="pandas",
     )
     res_pl, t_pl = _timeit(
         corr_mod.correlation_analysis,
-        df.copy(), factor_names=factor_names,
-        max_correlation=0.99, backend="polars",
+        df.copy(),
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="polars",
     )
 
     speedup = (t_pd - t_pl) / t_pd * 100 if t_pd > 0 else 0
@@ -296,9 +298,7 @@ def test_perf_correlation(fe_optimizations_env, caplog):
     # 功能正确性验证
     assert len(res_pl["selected_factors"]) > 0, "polars 应至少保留一个因子"
     # 双后端 selected_factors 集合一致
-    assert set(res_pd["selected_factors"]) == set(res_pl["selected_factors"]), (
-        "双后端 selected_factors 不一致"
-    )
+    assert set(res_pd["selected_factors"]) == set(res_pl["selected_factors"]), "双后端 selected_factors 不一致"
 
 
 if __name__ == "__main__":

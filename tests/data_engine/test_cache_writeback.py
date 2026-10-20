@@ -66,11 +66,7 @@ def _register_data_engine_scripts():
 def _load_local_adapter():
     """把 data-engine/scripts 注册为 sys.modules['scripts'] 后，
     显式加载 LocalAdapter 为独立模块 local_adapter_test（避免与 master scripts 包冲突）。"""
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -107,11 +103,7 @@ def _load_local_adapter():
 
 def _load_data_engine_module():
     """显式加载 data-engine/engine.py 为独立模块 data_engine_engine。"""
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -224,8 +216,9 @@ class TestCacheWriteBack:
 
         meta = json.loads(meta519.read_text(encoding="utf-8"))
         assert "fetch_ts" in meta
-        assert all(k not in meta for k in ("token", "secret", "password", "key")), \
+        assert all(k not in meta for k in ("token", "secret", "password", "key")), (
             "meta 绝不能含 token/secret 等敏感字段"
+        )
 
     def test_write_cache_global_type_uses_all_parquet(self, tmp_path, monkeypatch):
         """全局型数据项（basic_trade_calendar）写回统一用 all.parquet。"""

@@ -2,8 +2,9 @@
 回测引擎抽象基类
 所有回测后端适配器必须实现此接口
 """
+
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional
+from typing import Dict, Any
 import pandas as pd
 
 

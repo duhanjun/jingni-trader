@@ -8,6 +8,7 @@
 成功路径（实际训练 model.pkl）依赖 sklearn 真实安装与因子数据完整性，
 本测试只覆盖契约边界，不验证训练精度。
 """
+
 from __future__ import annotations
 
 import os
@@ -16,7 +17,6 @@ import importlib.util as ilu
 from unittest import mock
 
 import pytest
-import pandas as pd
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,8 +26,7 @@ STRATEGY_ENGINE_PATH = os.path.join(STRATEGY_ENGINE_DIR, "engine.py")
 
 def _load_strategy_engine_module():
     """显式加载 strategy-model-engine/engine.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -36,7 +35,8 @@ def _load_strategy_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -44,9 +44,16 @@ def _load_strategy_engine_module():
         spec.loader.exec_module(pkg)
 
     # mock 重量级依赖
-    for _m in ("sklearn", "sklearn.linear_model", "sklearn.ensemble",
-               "sklearn.model_selection", "lightgbm", "catboost",
-               "talib", "pandas_ta"):
+    for _m in (
+        "sklearn",
+        "sklearn.linear_model",
+        "sklearn.ensemble",
+        "sklearn.model_selection",
+        "lightgbm",
+        "catboost",
+        "talib",
+        "pandas_ta",
+    ):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
@@ -68,6 +75,7 @@ def _load_strategy_engine_module():
 def _make_ctx(stock_pool=None):
     """构造 strategy-model-engine 标准输入 Context"""
     from scripts.context import Context
+
     return Context(
         task_id="test_model",
         stock_pool=stock_pool or ["000001.SZ", "600000.SH"],

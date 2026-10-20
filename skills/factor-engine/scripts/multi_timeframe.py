@@ -2,9 +2,10 @@
 多周期技术分析模块
 支持日线、周线、月线三个级别的技术指标分析和共振信号检测
 """
+
 import pandas as pd
 import numpy as np
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 import logging
 
 logger = logging.getLogger("multi_timeframe")
@@ -12,6 +13,7 @@ logger = logging.getLogger("multi_timeframe")
 # 尝试加载 TA-Lib，未安装时回退到纯 pandas 实现
 try:
     import talib
+
     HAS_TALIB = True
 except ImportError:
     HAS_TALIB = False
@@ -128,8 +130,7 @@ class MultiTimeframeAnalyzer:
         return {
             "code": None,
             "timeframes": {
-                tf: {"trend": "未知", "strength": "无", "signals": [], "indicators": {}}
-                for tf in self.TIMEFRAMES
+                tf: {"trend": "未知", "strength": "无", "signals": [], "indicators": {}} for tf in self.TIMEFRAMES
             },
             "resonance": {
                 "bullish": False,
@@ -261,67 +262,87 @@ class MultiTimeframeAnalyzer:
             prev_dea = prev.get("macd_dea")
             if all(pd.notna(v) for v in [prev_dif, prev_dea, macd_dif, macd_dea]):
                 if prev_dif <= prev_dea and macd_dif > macd_dea:
-                    signals.append({
-                        "type": "MACD金叉",
-                        "description": f"{tf_label}MACD金叉信号",
-                    })
+                    signals.append(
+                        {
+                            "type": "MACD金叉",
+                            "description": f"{tf_label}MACD金叉信号",
+                        }
+                    )
                 elif prev_dif >= prev_dea and macd_dif < macd_dea:
-                    signals.append({
-                        "type": "MACD死叉",
-                        "description": f"{tf_label}MACD死叉信号",
-                    })
+                    signals.append(
+                        {
+                            "type": "MACD死叉",
+                            "description": f"{tf_label}MACD死叉信号",
+                        }
+                    )
 
         # MACD 柱状图红绿
         if pd.notna(macd_hist):
             if macd_hist > 0:
-                signals.append({
-                    "type": "MACD红柱",
-                    "description": f"{tf_label}MACD柱状图为红",
-                })
+                signals.append(
+                    {
+                        "type": "MACD红柱",
+                        "description": f"{tf_label}MACD柱状图为红",
+                    }
+                )
             else:
-                signals.append({
-                    "type": "MACD绿柱",
-                    "description": f"{tf_label}MACD柱状图为绿",
-                })
+                signals.append(
+                    {
+                        "type": "MACD绿柱",
+                        "description": f"{tf_label}MACD柱状图为绿",
+                    }
+                )
 
         # RSI 超买/超卖
         if pd.notna(rsi):
             if rsi > 70:
-                signals.append({
-                    "type": "RSI超买",
-                    "description": f"{tf_label}RSI={rsi:.1f}超买",
-                })
+                signals.append(
+                    {
+                        "type": "RSI超买",
+                        "description": f"{tf_label}RSI={rsi:.1f}超买",
+                    }
+                )
             elif rsi < 30:
-                signals.append({
-                    "type": "RSI超卖",
-                    "description": f"{tf_label}RSI={rsi:.1f}超卖",
-                })
+                signals.append(
+                    {
+                        "type": "RSI超卖",
+                        "description": f"{tf_label}RSI={rsi:.1f}超卖",
+                    }
+                )
 
         # 布林带位置
         if pd.notna(boll_pos):
             if boll_pos > 0.9:
-                signals.append({
-                    "type": "布林上轨",
-                    "description": f"{tf_label}价格触及布林上轨",
-                })
+                signals.append(
+                    {
+                        "type": "布林上轨",
+                        "description": f"{tf_label}价格触及布林上轨",
+                    }
+                )
             elif boll_pos < 0.1:
-                signals.append({
-                    "type": "布林下轨",
-                    "description": f"{tf_label}价格触及布林下轨",
-                })
+                signals.append(
+                    {
+                        "type": "布林下轨",
+                        "description": f"{tf_label}价格触及布林下轨",
+                    }
+                )
 
         # KDJ 信号
         if all(pd.notna(v) for v in [k, d, j]):
             if j > 100 or (k > 80 and d > 80):
-                signals.append({
-                    "type": "KDJ超买",
-                    "description": f"{tf_label}KDJ处于超买区",
-                })
+                signals.append(
+                    {
+                        "type": "KDJ超买",
+                        "description": f"{tf_label}KDJ处于超买区",
+                    }
+                )
             elif j < 0 or (k < 20 and d < 20):
-                signals.append({
-                    "type": "KDJ超卖",
-                    "description": f"{tf_label}KDJ处于超卖区",
-                })
+                signals.append(
+                    {
+                        "type": "KDJ超卖",
+                        "description": f"{tf_label}KDJ处于超卖区",
+                    }
+                )
             # KDJ 金叉/死叉
             if len(ind) >= 2:
                 prev = ind.iloc[-2]
@@ -329,24 +350,35 @@ class MultiTimeframeAnalyzer:
                 prev_d = prev.get("kdj_d")
                 if all(pd.notna(v) for v in [prev_k, prev_d]):
                     if prev_k <= prev_d and k > d:
-                        signals.append({
-                            "type": "KDJ金叉",
-                            "description": f"{tf_label}KDJ金叉",
-                        })
+                        signals.append(
+                            {
+                                "type": "KDJ金叉",
+                                "description": f"{tf_label}KDJ金叉",
+                            }
+                        )
                     elif prev_k >= prev_d and k < d:
-                        signals.append({
-                            "type": "KDJ死叉",
-                            "description": f"{tf_label}KDJ死叉",
-                        })
+                        signals.append(
+                            {
+                                "type": "KDJ死叉",
+                                "description": f"{tf_label}KDJ死叉",
+                            }
+                        )
 
         # 指标快照
         indicators = {}
         for name, val in [
-            ("close", close), ("ma5", ma5), ("ma10", ma10),
-            ("ma20", ma20), ("ma60", ma60),
-            ("macd_dif", macd_dif), ("macd_dea", macd_dea), ("macd_hist", macd_hist),
+            ("close", close),
+            ("ma5", ma5),
+            ("ma10", ma10),
+            ("ma20", ma20),
+            ("ma60", ma60),
+            ("macd_dif", macd_dif),
+            ("macd_dea", macd_dea),
+            ("macd_hist", macd_hist),
             ("rsi", rsi),
-            ("kdj_k", k), ("kdj_d", d), ("kdj_j", j),
+            ("kdj_k", k),
+            ("kdj_d", d),
+            ("kdj_j", j),
             ("boll_position", boll_pos),
         ]:
             indicators[name] = float(val) if pd.notna(val) else None
@@ -392,9 +424,7 @@ class MultiTimeframeAnalyzer:
         out["boll_lower"] = lower
         # 布林带位置: 0=下轨, 1=上轨, 0.5=中轨
         width = upper - lower
-        out["boll_position"] = np.where(
-            width > 0, (close - lower) / width, 0.5
-        )
+        out["boll_position"] = np.where(width > 0, (close - lower) / width, 0.5)
 
         return out
 
@@ -408,20 +438,12 @@ class MultiTimeframeAnalyzer:
         weekly_trend = tf_results.get("weekly", {}).get("trend", "未知")
         monthly_trend = tf_results.get("monthly", {}).get("trend", "未知")
 
-        all_bullish = (
-            daily_trend == "上涨"
-            and weekly_trend == "上涨"
-            and monthly_trend == "上涨"
-        )
-        all_bearish = (
-            daily_trend == "下跌"
-            and weekly_trend == "下跌"
-            and monthly_trend == "下跌"
-        )
+        all_bullish = daily_trend == "上涨" and weekly_trend == "上涨" and monthly_trend == "上涨"
+        all_bearish = daily_trend == "下跌" and weekly_trend == "下跌" and monthly_trend == "下跌"
 
         # 日线+月线同步（周线允许不同步）
-        bull_partial = (daily_trend == "上涨" and monthly_trend == "上涨")
-        bear_partial = (daily_trend == "下跌" and monthly_trend == "下跌")
+        bull_partial = daily_trend == "上涨" and monthly_trend == "上涨"
+        bear_partial = daily_trend == "下跌" and monthly_trend == "下跌"
 
         bullish = all_bullish or bull_partial
         bearish = all_bearish or bear_partial
@@ -498,50 +520,56 @@ class MultiTimeframeAnalyzer:
             current_macd = recent["macd_dif"].iloc[-1]
             past_macd = recent["macd_dif"].iloc[past_high_idx]
             if pd.notna(current_macd) and pd.notna(past_macd) and current_macd < past_macd:
-                divergences.append({
-                    "type": "顶背离",
-                    "timeframe": timeframe,
-                    "indicator": "MACD",
-                    "description": f"{tf_label}价格创新高但MACD未创新高",
-                })
+                divergences.append(
+                    {
+                        "type": "顶背离",
+                        "timeframe": timeframe,
+                        "indicator": "MACD",
+                        "description": f"{tf_label}价格创新高但MACD未创新高",
+                    }
+                )
 
             current_rsi = recent["rsi"].iloc[-1]
             past_rsi = recent["rsi"].iloc[past_high_idx]
             if pd.notna(current_rsi) and pd.notna(past_rsi) and current_rsi < past_rsi:
-                divergences.append({
-                    "type": "顶背离",
-                    "timeframe": timeframe,
-                    "indicator": "RSI",
-                    "description": f"{tf_label}价格创新高但RSI未创新高",
-                })
+                divergences.append(
+                    {
+                        "type": "顶背离",
+                        "timeframe": timeframe,
+                        "indicator": "RSI",
+                        "description": f"{tf_label}价格创新高但RSI未创新高",
+                    }
+                )
 
         # ── 底背离: 价格创新低但指标未创新低 ──
         if recent_low < past_low:
             current_macd = recent["macd_dif"].iloc[-1]
             past_macd = recent["macd_dif"].iloc[past_low_idx]
             if pd.notna(current_macd) and pd.notna(past_macd) and current_macd > past_macd:
-                divergences.append({
-                    "type": "底背离",
-                    "timeframe": timeframe,
-                    "indicator": "MACD",
-                    "description": f"{tf_label}价格创新低但MACD未创新低",
-                })
+                divergences.append(
+                    {
+                        "type": "底背离",
+                        "timeframe": timeframe,
+                        "indicator": "MACD",
+                        "description": f"{tf_label}价格创新低但MACD未创新低",
+                    }
+                )
 
             current_rsi = recent["rsi"].iloc[-1]
             past_rsi = recent["rsi"].iloc[past_low_idx]
             if pd.notna(current_rsi) and pd.notna(past_rsi) and current_rsi > past_rsi:
-                divergences.append({
-                    "type": "底背离",
-                    "timeframe": timeframe,
-                    "indicator": "RSI",
-                    "description": f"{tf_label}价格创新低但RSI未创新低",
-                })
+                divergences.append(
+                    {
+                        "type": "底背离",
+                        "timeframe": timeframe,
+                        "indicator": "RSI",
+                        "description": f"{tf_label}价格创新低但RSI未创新低",
+                    }
+                )
 
         return divergences
 
-    def _build_summary(
-        self, tf_results: Dict, resonance: Dict, divergences: List[Dict]
-    ) -> str:
+    def _build_summary(self, tf_results: Dict, resonance: Dict, divergences: List[Dict]) -> str:
         """生成综合摘要文本"""
         daily = tf_results.get("daily", {})
         weekly = tf_results.get("weekly", {})

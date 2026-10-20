@@ -2,6 +2,7 @@
 行业对比分析模块
 将个股的基本面指标与同行业公司进行对比
 """
+
 from __future__ import annotations
 
 import pandas as pd

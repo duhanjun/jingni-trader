@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """xtquant（迅投 miniQMT）实盘执行监控 LIVE 启动器。
 
 设置 TRADE_MODE=live + TRADE_BACKEND=xtquant，调用 execution-monitor-engine
@@ -11,6 +10,7 @@
 用法：
     python scripts/run_live_xtquant.py [--work-dir DIR]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -23,8 +23,9 @@ sys.path.insert(0, ROOT)
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="xtquant 实盘执行监控 LIVE 启动器")
-    ap.add_argument("--work-dir", default=os.path.join(ROOT, "_live_xtquant_ws"),
-                    help="工作目录（报告与实时数据存放处）")
+    ap.add_argument(
+        "--work-dir", default=os.path.join(ROOT, "_live_xtquant_ws"), help="工作目录（报告与实时数据存放处）"
+    )
     args = ap.parse_args()
 
     work_dir = os.path.abspath(args.work_dir)
@@ -38,6 +39,7 @@ def main() -> int:
     os.environ["LOG_LEVEL"] = "INFO"
 
     import engine
+
     master = engine.MasterEngine()
     ctx = master.parse_intent("生成当前执行监控报告，查看账户持仓和成交")
     ctx.metadata["report_intent"] = "execution"
@@ -48,6 +50,7 @@ def main() -> int:
     # 用文件路径加载 execution-monitor-engine/engine.py 中的 run_live
     # （目录名含连字符，无法用常规 import 语法，需 spec_from_file_location）
     import importlib.util
+
     exec_engine_path = os.path.join(ROOT, "skills", "execution-monitor-engine", "engine.py")
     spec = importlib.util.spec_from_file_location("exec_mon_engine", exec_engine_path)
     exec_module = importlib.util.module_from_spec(spec)

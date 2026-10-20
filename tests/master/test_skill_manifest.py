@@ -19,6 +19,7 @@ Part 3: 触发关键词闭环
     - engine.py 的 STRATEGY_KEYWORDS / ATTRIBUTION_KEYWORDS 与 SKILL.md / README.md
       中的意图表描述保持同步（防止路由语义漂移）
 """
+
 from __future__ import annotations
 
 import os
@@ -26,6 +27,13 @@ import sys
 import re
 
 import pytest
+
+# 本文件导入主调度器 engine（cvxpy/pypfopt 原生扩展），归入 heavy 批次以进程隔离运行，
+# 默认安全子集跳过，避免 Windows 原生栈同进程加载竞态段错误（OPEN-2026-0814-13）。
+pytestmark = [
+    pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
+]
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SKILLS_DIR = os.path.join(ROOT, "skills")
@@ -46,6 +54,7 @@ STAGE_SKILL_MAP = {
 # Part 1: skill 静态契约
 # ============================================================================
 
+
 class TestSkillDirectoryContract:
     """验证每个引擎子 skill 的目录结构完整性。"""
 
@@ -62,9 +71,9 @@ class TestSkillDirectoryContract:
     @pytest.mark.parametrize("skill", list(STAGE_SKILL_MAP.values()))
     def test_engine_skill_scripts_has_init(self, skill):
         """每个引擎 skill 的 scripts/ 必须有 __init__.py（作为可 import 的包）。"""
-        assert os.path.isfile(
-            os.path.join(SKILLS_DIR, skill, "scripts", "__init__.py")
-        ), f"{skill}/scripts/__init__.py 缺失"
+        assert os.path.isfile(os.path.join(SKILLS_DIR, skill, "scripts", "__init__.py")), (
+            f"{skill}/scripts/__init__.py 缺失"
+        )
 
 
 class TestSkillManifestFrontmatter:
@@ -113,14 +122,13 @@ class TestSkillManifestFrontmatter:
         included = re.findall(r"^\s*-\s*skills/([a-z-]+)\s*$", skill_md, re.M)
         assert included, "SKILL.md 未声明 included_skills"
         for name in included:
-            assert os.path.isdir(os.path.join(SKILLS_DIR, name)), (
-                f"included_skills 声明了 skills/{name}，但目录不存在"
-            )
+            assert os.path.isdir(os.path.join(SKILLS_DIR, name)), f"included_skills 声明了 skills/{name}，但目录不存在"
 
 
 # ============================================================================
 # Part 2: skill-sync 与 engine 映射一致性
 # ============================================================================
+
 
 class TestEngineStageMapping:
     """验证 engine.py 的 stage → 子 skill 映射与物理目录一致。"""
@@ -130,6 +138,7 @@ class TestEngineStageMapping:
     def engine_mod(cls):
         sys.path.insert(0, ROOT)
         import engine as _engine
+
         yield _engine
         sys.path.remove(ROOT)
 
@@ -137,9 +146,7 @@ class TestEngineStageMapping:
         """_SUBSKILL_SCRIPTS 指向的每个 scripts 包目录必须真实存在。"""
         for stage, rel in engine_mod._SUBSKILL_SCRIPTS.items():
             init_py = os.path.join(ROOT, rel, "__init__.py")
-            assert os.path.isfile(init_py), (
-                f"stage {stage} 的 scripts 包 {rel}/__init__.py 不存在"
-            )
+            assert os.path.isfile(init_py), f"stage {stage} 的 scripts 包 {rel}/__init__.py 不存在"
 
     def test_skill_modules_files_exist(self, engine_mod):
         """SKILL_MODULES 指向的每个 engine 模块文件（skills/<x>/engine.py）必须物理存在。
@@ -152,9 +159,7 @@ class TestEngineStageMapping:
         """
         for stage, mod_name in engine_mod.SKILL_MODULES.items():
             rel_path = mod_name.replace(".", "/") + ".py"
-            assert os.path.isfile(os.path.join(ROOT, rel_path)), (
-                f"stage {stage} 的 engine 模块文件缺失: {rel_path}"
-            )
+            assert os.path.isfile(os.path.join(ROOT, rel_path)), f"stage {stage} 的 engine 模块文件缺失: {rel_path}"
 
     def test_register_subskill_scripts_points_to_existing(self, engine_mod):
         """_register_subskill_scripts 对每个 stage 都能定位到存在的子 skill scripts 包。
@@ -165,9 +170,7 @@ class TestEngineStageMapping:
             rel = engine_mod._SUBSKILL_SCRIPTS.get(stage)
             assert rel, f"stage {stage} 在 _SUBSKILL_SCRIPTS 中缺失"
             init_py = os.path.join(ROOT, rel, "__init__.py")
-            assert os.path.isfile(init_py), (
-                f"stage {stage} 的 _register_subskill_scripts 目标包缺失: {rel}/__init__.py"
-            )
+            assert os.path.isfile(init_py), f"stage {stage} 的 _register_subskill_scripts 目标包缺失: {rel}/__init__.py"
 
     def test_scripts_and_modules_cover_same_stages(self, engine_mod):
         """_SUBSKILL_SCRIPTS 与 SKILL_MODULES 的 stage 集合必须完全一致。"""
@@ -193,21 +196,20 @@ class TestSkillSyncConsistency:
 
     def test_jingni_datafeed_has_own_skill_sync(self):
         """jingni-datafeed 作为独立子 skill，必须有独立的 skill-sync.yml。"""
-        assert os.path.isfile(
-            os.path.join(SKILLS_DIR, "jingni-datafeed", "skill-sync.yml")
-        ), "skills/jingni-datafeed/skill-sync.yml 缺失（独立版本检查机制）"
+        assert os.path.isfile(os.path.join(SKILLS_DIR, "jingni-datafeed", "skill-sync.yml")), (
+            "skills/jingni-datafeed/skill-sync.yml 缺失（独立版本检查机制）"
+        )
 
     def test_subskill_dependencies_match_dirs(self):
         """skill_sync._SUBSKILL_DEPENDENCIES 声明的子 skill 必须存在对应目录。"""
         from scripts.skill_sync import _SUBSKILL_DEPENDENCIES
+
         for skill_name, repo in _SUBSKILL_DEPENDENCIES.items():
             assert os.path.isdir(os.path.join(SKILLS_DIR, skill_name)), (
                 f"skill_sync 声明依赖 {skill_name}，但 skills/{skill_name} 目录不存在"
             )
             # 依赖仓库必须是 github owner/repo 格式
-            assert "/" in repo and not repo.startswith("/"), (
-                f"依赖 {skill_name} 的 repo 格式非法: {repo}"
-            )
+            assert "/" in repo and not repo.startswith("/"), f"依赖 {skill_name} 的 repo 格式非法: {repo}"
 
     def test_master_skill_sync_yml_exists(self):
         """主 skill 根目录必须有 skill-sync.yml。"""
@@ -216,6 +218,7 @@ class TestSkillSyncConsistency:
     def test_master_skill_sync_protects_user_paths(self):
         """主 skill-sync.yml 的 protected_paths 应保护 workspace/、.env 等用户数据。"""
         import yaml
+
         with open(os.path.join(ROOT, "skill-sync.yml"), encoding="utf-8") as f:
             meta = yaml.safe_load(f) or {}
         protected = meta.get("protected_paths", [])
@@ -228,6 +231,7 @@ class TestSkillSyncConsistency:
 # Part 3: 触发关键词闭环（防止意图路由语义漂移）
 # ============================================================================
 
+
 class TestTriggerKeywordClosure:
     """验证 engine.py 意图路由关键词与 SKILL.md 意图表描述的一致性。"""
 
@@ -236,6 +240,7 @@ class TestTriggerKeywordClosure:
     def engine_mod(cls):
         sys.path.insert(0, ROOT)
         import engine as _engine
+
         yield _engine
         sys.path.remove(ROOT)
 
@@ -260,6 +265,7 @@ class TestTriggerKeywordClosure:
         当输入同时含归因关键词时，_is_attribution_intent 优先。
         """
         import engine as eng
+
         master = eng.MasterEngine()
         intent = "生成上个月的绩效归因复盘报告"
         assert master._is_attribution_intent(intent) is True

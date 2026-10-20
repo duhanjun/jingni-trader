@@ -24,6 +24,7 @@
 支撑/阻力分类:
   始终以最新收盘价为准，价位高于现价者为阻力，低于现价者为支撑。
 """
+
 from typing import List, Dict
 
 import numpy as np
@@ -78,7 +79,7 @@ class FibonacciCalculator:
         is_uptrend = second_half_avg >= first_half_avg
 
         results: List[Dict] = []
-        for level, name in zip(self.LEVELS, self.LEVEL_NAMES):
+        for level, name in zip(self.LEVELS, self.LEVEL_NAMES, strict=False):
             if is_uptrend:
                 # 上涨趋势：回撤自高点向低点度量
                 # 0.0 = 高点（起点），1.0 = 低点（终点）
@@ -96,11 +97,13 @@ class FibonacciCalculator:
             else:
                 level_type = "support"
 
-            results.append({
-                "level": level,
-                "name": name,
-                "price": round(float(price), 4),
-                "type": level_type,
-            })
+            results.append(
+                {
+                    "level": level,
+                    "name": name,
+                    "price": round(float(price), 4),
+                    "type": level_type,
+                }
+            )
 
         return results

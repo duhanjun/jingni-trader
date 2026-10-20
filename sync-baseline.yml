@@ -1,0 +1,53 @@
+repo: duhanjun/jingni-trader
+branch: main
+local_commit: 1a6e95b3f0806ae7397400c84895a1b11a147b08
+local_commit_date: '2026-08-13'
+last_check: '2026-08-13T07:59:05.037257+00:00'
+update_policy: notify
+check_interval_hours: 24
+content_hash: 175cc760e8a1c287a89426f5b002a435bd497e4c670152ff7c25f6f14c5ddb27
+# protected_paths：同步时不得被远端覆盖/删除的本地路径。
+#
+# ⚠ 同步链为单向（副本 → GitHub），本副本是单一权威源（OPEN-2026-0827-05）。
+#   实测依据：① 副本是演进版不是落后快照（副本 87 测试 vs 主目录 74；
+#   reports-engine/engine.py 副本 1130 行 vs 主目录 1009 行）；
+#   ② skill_sync.py 无 rmtree/unlink/remove/delete，auto-pull 不会删除副本文件；
+#   ③ 真风险是 GitHub → 副本的反向覆盖，会永久丢失副本独有资产。
+#
+# 因此下列「副本独有、主目录缺失」的资产必须列入保护：反向覆盖时不许被删。
+# 与 scripts/check_sync_consistency.py 的 PROTECTED_PATHS 清单保持一致，
+# 该文件会在 CI / pre-commit 侧校验这些路径的存在性。
+protected_paths:
+# ── 运行时/环境类（原有）──
+- workspace/
+- .env
+- skills/jingni-datafeed
+- logs/
+- .pytest_cache/
+- __pycache__/
+- mlruns/
+- _e2e_workdir/
+- _reports_e2e/
+- audit/
+# ── 副本独有源码资产（OPEN-2026-0827-05 新增）──
+# 11-backend 架构新增的后端与缓存，主目录缺失
+- skills/data-engine/scripts/adapters/westock_adapter.py
+- skills/data-engine/scripts/adapters/local_adapter.py
+- skills/data-engine/scripts/cache_incremental.py
+# 数据源参考文档（实测副本 references/ 下 6 份 *_data.md + data_cleaning_rules.md）
+- skills/data-engine/references/westock_data.md
+- skills/data-engine/references/akshare_data.md
+- skills/data-engine/references/baostock_data.md
+- skills/data-engine/references/gm_data.md
+- skills/data-engine/references/tdxquant_data.md
+- skills/data-engine/references/xtquant_data.md
+- skills/data-engine/references/data_cleaning_rules.md
+# 回测引擎优化实现
+- skills/backtest-engine/scripts/optimizations/
+# 安装与清单文件（副本独有）
+- install.py
+- install.sh
+- install.bat
+- MANIFEST.yaml
+- sync-baseline.yml
+version: 1.1.0

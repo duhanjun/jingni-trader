@@ -10,6 +10,7 @@ execution-monitor-engine 与 portfolio-risk-engine 都有 CircuitBreakerV2 类�
 - 滞回恢复
 - Fail-open
 """
+
 from __future__ import annotations
 
 import os
@@ -26,8 +27,7 @@ EXECUTION_ENGINE_DIR = os.path.join(ROOT, "skills", "execution-monitor-engine")
 
 def _load_quant_circuit_breaker():
     """加载 execution-monitor-engine/scripts/optimizations/quant_circuit_breaker.py。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -36,7 +36,8 @@ def _load_quant_circuit_breaker():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)

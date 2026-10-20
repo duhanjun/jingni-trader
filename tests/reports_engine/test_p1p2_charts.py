@@ -17,6 +17,7 @@
 
 关键路径：数据缺失容错（空 DataFrame/空 dict 不抛异常）、降级策略、HTML 输出正确性
 """
+
 from __future__ import annotations
 
 import json
@@ -46,15 +47,15 @@ def _load_reports_modules():
             sys.modules.pop(key, None)
 
     # mock 重量级依赖
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
     # 注册 scripts 包
     init_py = os.path.join(REPORTS_SCRIPTS, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[REPORTS_SCRIPTS],
     )
     pkg = ilu.module_from_spec(spec)
@@ -66,8 +67,14 @@ def _load_reports_modules():
     module_specs = [
         ("scripts.renderers.svg_components", os.path.join(REPORTS_SCRIPTS, "renderers", "svg_components.py")),
         ("scripts.cross_engine_adapter", os.path.join(REPORTS_SCRIPTS, "cross_engine_adapter.py")),
-        ("scripts.templates.portfolio_charts_p1p2", os.path.join(REPORTS_SCRIPTS, "templates", "portfolio_charts_p1p2.py")),
-        ("scripts.templates.execution_charts_p1p2", os.path.join(REPORTS_SCRIPTS, "templates", "execution_charts_p1p2.py")),
+        (
+            "scripts.templates.portfolio_charts_p1p2",
+            os.path.join(REPORTS_SCRIPTS, "templates", "portfolio_charts_p1p2.py"),
+        ),
+        (
+            "scripts.templates.execution_charts_p1p2",
+            os.path.join(REPORTS_SCRIPTS, "templates", "execution_charts_p1p2.py"),
+        ),
         ("scripts.templates.portfolio_report", os.path.join(REPORTS_SCRIPTS, "templates", "portfolio_report.py")),
         ("scripts.templates.execution_report", os.path.join(REPORTS_SCRIPTS, "templates", "execution_report.py")),
     ]
@@ -99,7 +106,7 @@ def _make_synthetic_data_parquet(tmp_path, n_assets: int = 5, n_days: int = 60):
     for code in codes:
         price = 10.0
         for d in dates:
-            price *= (1 + rng.normal(0.001, 0.02))
+            price *= 1 + rng.normal(0.001, 0.02)
             rows.append({"date": d, "code": code, "close": price})
     df = pd.DataFrame(rows)
     path = tmp_path / "data.parquet"
@@ -385,9 +392,39 @@ class TestExecutionChartsP1P2:
         mod = _load_reports_modules()["execution_charts_p1p2"]
         ledger_path = tmp_path / "ledger.jsonl"
         records = [
-            {"created_at": "2025-01-01T09:30:00", "nav_after": 1000000, "code": "A", "side": "buy", "shares": 100, "price": 10, "commission": 5, "stamp_tax": 0, "slippage_cost": 1},
-            {"created_at": "2025-01-02T09:30:00", "nav_after": 1010000, "code": "A", "side": "buy", "shares": 100, "price": 10.5, "commission": 5, "stamp_tax": 0, "slippage_cost": 1},
-            {"created_at": "2025-01-03T09:30:00", "nav_after": 995000, "code": "A", "side": "sell", "shares": 100, "price": 9.8, "commission": 5, "stamp_tax": 1, "slippage_cost": 1},
+            {
+                "created_at": "2025-01-01T09:30:00",
+                "nav_after": 1000000,
+                "code": "A",
+                "side": "buy",
+                "shares": 100,
+                "price": 10,
+                "commission": 5,
+                "stamp_tax": 0,
+                "slippage_cost": 1,
+            },
+            {
+                "created_at": "2025-01-02T09:30:00",
+                "nav_after": 1010000,
+                "code": "A",
+                "side": "buy",
+                "shares": 100,
+                "price": 10.5,
+                "commission": 5,
+                "stamp_tax": 0,
+                "slippage_cost": 1,
+            },
+            {
+                "created_at": "2025-01-03T09:30:00",
+                "nav_after": 995000,
+                "code": "A",
+                "side": "sell",
+                "shares": 100,
+                "price": 9.8,
+                "commission": 5,
+                "stamp_tax": 1,
+                "slippage_cost": 1,
+            },
         ]
         ledger_path.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
         result = mod.build_nav_curve_chart(str(ledger_path))
@@ -404,9 +441,17 @@ class TestExecutionChartsP1P2:
         mod = _load_reports_modules()["execution_charts_p1p2"]
         ledger_path = tmp_path / "ledger.jsonl"
         records = [
-            {"trade_date": "2025-01-01", "created_at": "2025-01-01T09:30:00",
-             "code": "000001.SZ", "side": "buy", "shares": 100, "price": 10,
-             "commission": 5, "stamp_tax": 0, "slippage_cost": 1},
+            {
+                "trade_date": "2025-01-01",
+                "created_at": "2025-01-01T09:30:00",
+                "code": "000001.SZ",
+                "side": "buy",
+                "shares": 100,
+                "price": 10,
+                "commission": 5,
+                "stamp_tax": 0,
+                "slippage_cost": 1,
+            },
         ]
         ledger_path.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
         result = mod.build_trade_review_html(str(ledger_path), None)
@@ -425,9 +470,16 @@ class TestExecutionChartsP1P2:
         """正常 trade_log 应返回面板 HTML。"""
         mod = _load_reports_modules()["execution_charts_p1p2"]
         trade_log = [
-            {"timestamp": "2025-01-01T09:30:00", "order_id": "1", "code": "000001.SZ",
-             "side": "buy", "volume": 100, "price": 10, "status": "filled",
-             "metadata": {"order_price": 10}},
+            {
+                "timestamp": "2025-01-01T09:30:00",
+                "order_id": "1",
+                "code": "000001.SZ",
+                "side": "buy",
+                "volume": 100,
+                "price": 10,
+                "status": "filled",
+                "metadata": {"order_price": 10},
+            },
         ]
         ledger_records = [
             {"code": "000001.SZ", "slippage_cost": 1},
@@ -460,9 +512,10 @@ class TestBuildPortfolioReportP1P2:
             include_p2=False,
         )
         assert "<!DOCTYPE html>" in html
-        assert "风险贡献分解" not in html
-        assert "有效前沿" not in html
-        assert "协方差矩阵" not in html
+        # 注意：深度解读章节的 data_gap_note 会提及这些章节名，故以 <h2> 图表区块标记判定 P1/P2 是否渲染
+        assert "<h2>风险贡献分解</h2>" not in html
+        assert "<h2>有效前沿</h2>" not in html
+        assert "<h2>协方差矩阵</h2>" not in html
 
     def test_p1_enabled_with_data(self, tmp_path):
         """include_p1=True 且有 DATA 时应渲染风险贡献和有效前沿。"""
@@ -480,8 +533,8 @@ class TestBuildPortfolioReportP1P2:
         )
         assert "风险贡献分解" in html
         assert "有效前沿" in html
-        # P2 区块不应出现
-        assert "协方差矩阵" not in html
+        # P2 区块不应出现（深度解读 data_gap_note 会提及该名，以 <h2> 标记判定）
+        assert "<h2>协方差矩阵</h2>" not in html
 
     def test_p2_enabled_with_data(self, tmp_path):
         """include_p2=True 且有 DATA 时应渲染协方差和行业偏差。"""
@@ -500,8 +553,8 @@ class TestBuildPortfolioReportP1P2:
         assert "协方差矩阵" in html
         assert "行业配置偏差" in html
         assert "优化前后对比" in html
-        # P1 区块不应出现
-        assert "风险贡献分解" not in html
+        # P1 区块不应出现（深度解读 data_gap_note 会提及该名，以 <h2> 标记判定）
+        assert "<h2>风险贡献分解</h2>" not in html
 
     def test_p1_p2_with_missing_data_falls_back_to_placeholder(self, tmp_path):
         """DATA 缺失时 P1/P2 区块应降级为占位符，不抛异常。"""
@@ -573,16 +626,35 @@ class TestBuildExecutionReportP1P2:
         mod = _load_reports_modules()["execution_report"]
         ledger_path = tmp_path / "ledger.jsonl"
         records = [
-            {"trade_date": "2025-01-01", "created_at": "2025-01-01T09:30:00",
-             "code": "000001.SZ", "side": "buy", "shares": 100, "price": 10,
-             "commission": 5, "stamp_tax": 0, "slippage_cost": 1, "nav_after": 1000000},
+            {
+                "trade_date": "2025-01-01",
+                "created_at": "2025-01-01T09:30:00",
+                "code": "000001.SZ",
+                "side": "buy",
+                "shares": 100,
+                "price": 10,
+                "commission": 5,
+                "stamp_tax": 0,
+                "slippage_cost": 1,
+                "nav_after": 1000000,
+            },
         ]
         ledger_path.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
         audit_path = tmp_path / "trade_log.jsonl"
         audit_path.write_text(
-            json.dumps({"timestamp": "2025-01-01T09:30:00", "order_id": "1",
-                       "code": "000001.SZ", "side": "buy", "volume": 100, "price": 10,
-                       "status": "filled", "metadata": {"order_price": 10}}) + "\n",
+            json.dumps(
+                {
+                    "timestamp": "2025-01-01T09:30:00",
+                    "order_id": "1",
+                    "code": "000001.SZ",
+                    "side": "buy",
+                    "volume": 100,
+                    "price": 10,
+                    "status": "filled",
+                    "metadata": {"order_price": 10},
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
         html = mod.build_execution_report(

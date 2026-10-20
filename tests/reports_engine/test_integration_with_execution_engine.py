@@ -10,13 +10,13 @@
 - execution-monitor-engine 执行逻辑本身的正确性（由该引擎自己的测试覆盖）
 - 实盘交易后端（xtquant/gm）的真实连接
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
 import importlib.util as ilu
-import time
 import urllib.request
 from unittest import mock
 
@@ -30,8 +30,7 @@ EXECUTION_ENGINE_DIR = os.path.join(ROOT, "skills", "execution-monitor-engine")
 
 def _load_execution_engine():
     """加载 execution-monitor-engine 的 engine 模块。"""
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
@@ -44,7 +43,8 @@ def _load_execution_engine():
 
     try:
         spec = ilu.spec_from_file_location(
-            "_execution_engine_integration", os.path.join(EXECUTION_ENGINE_DIR, "engine.py"),
+            "_execution_engine_integration",
+            os.path.join(EXECUTION_ENGINE_DIR, "engine.py"),
         )
         mod = ilu.module_from_spec(spec)
         sys.modules["_execution_engine_integration"] = mod
@@ -61,15 +61,15 @@ def _load_reports_execution_report():
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
 
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
     scripts_dir = REPORTS_SCRIPTS
     init_py = os.path.join(scripts_dir, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[scripts_dir],
     )
     pkg = ilu.module_from_spec(spec)
@@ -136,40 +136,92 @@ class TestExecutionEngineIntegration:
         ledger_path = exec_dir / "ledger.jsonl"
         state_path = exec_dir / "account_state.json"
 
-        _make_trade_log_jsonl(audit_path, [
-            {"timestamp": "2025-01-01T09:30:00", "order_id": "1", "code": "000001.SZ",
-             "side": "buy", "volume": 1000, "price": 10.0, "status": "filled",
-             "metadata": {"order_price": 10.0}},
-            {"timestamp": "2025-01-01T10:00:00", "order_id": "2", "code": "000002.SZ",
-             "side": "buy", "volume": 500, "price": 20.0, "status": "filled",
-             "metadata": {"order_price": 20.1}},
-            {"timestamp": "2025-01-01T14:00:00", "order_id": "3", "code": "600000.SH",
-             "side": "sell", "volume": 200, "price": 11.0, "status": "rejected",
-             "metadata": {"order_price": 11.0, "error": "资金不足"}},
-        ])
+        _make_trade_log_jsonl(
+            audit_path,
+            [
+                {
+                    "timestamp": "2025-01-01T09:30:00",
+                    "order_id": "1",
+                    "code": "000001.SZ",
+                    "side": "buy",
+                    "volume": 1000,
+                    "price": 10.0,
+                    "status": "filled",
+                    "metadata": {"order_price": 10.0},
+                },
+                {
+                    "timestamp": "2025-01-01T10:00:00",
+                    "order_id": "2",
+                    "code": "000002.SZ",
+                    "side": "buy",
+                    "volume": 500,
+                    "price": 20.0,
+                    "status": "filled",
+                    "metadata": {"order_price": 20.1},
+                },
+                {
+                    "timestamp": "2025-01-01T14:00:00",
+                    "order_id": "3",
+                    "code": "600000.SH",
+                    "side": "sell",
+                    "volume": 200,
+                    "price": 11.0,
+                    "status": "rejected",
+                    "metadata": {"order_price": 11.0, "error": "资金不足"},
+                },
+            ],
+        )
 
-        _make_ledger_jsonl(ledger_path, [
-            {"execution_id": "1", "trade_date": "2025-01-01", "code": "000001.SZ",
-             "side": "buy", "shares": 1000, "price": 10.0,
-             "commission": 5.0, "stamp_tax": 0.0, "slippage_cost": 0.5,
-             "position_after_shares": 1000, "cash_after": 999995.0, "nav_after": 1000005.0,
-             "confirmed": True, "created_at": "2025-01-01T09:30:00"},
-            {"execution_id": "2", "trade_date": "2025-01-01", "code": "000002.SZ",
-             "side": "buy", "shares": 500, "price": 20.0,
-             "commission": 5.0, "stamp_tax": 0.0, "slippage_cost": 1.0,
-             "position_after_shares": 500, "cash_after": 989990.0, "nav_after": 1000000.0,
-             "confirmed": True, "created_at": "2025-01-01T10:00:00"},
-        ])
+        _make_ledger_jsonl(
+            ledger_path,
+            [
+                {
+                    "execution_id": "1",
+                    "trade_date": "2025-01-01",
+                    "code": "000001.SZ",
+                    "side": "buy",
+                    "shares": 1000,
+                    "price": 10.0,
+                    "commission": 5.0,
+                    "stamp_tax": 0.0,
+                    "slippage_cost": 0.5,
+                    "position_after_shares": 1000,
+                    "cash_after": 999995.0,
+                    "nav_after": 1000005.0,
+                    "confirmed": True,
+                    "created_at": "2025-01-01T09:30:00",
+                },
+                {
+                    "execution_id": "2",
+                    "trade_date": "2025-01-01",
+                    "code": "000002.SZ",
+                    "side": "buy",
+                    "shares": 500,
+                    "price": 20.0,
+                    "commission": 5.0,
+                    "stamp_tax": 0.0,
+                    "slippage_cost": 1.0,
+                    "position_after_shares": 500,
+                    "cash_after": 989990.0,
+                    "nav_after": 1000000.0,
+                    "confirmed": True,
+                    "created_at": "2025-01-01T10:00:00",
+                },
+            ],
+        )
 
-        _make_account_state_json(state_path, {
-            "nav": 1000000.0,
-            "available_cash": 989990.0,
-            "start_of_day_nav": 1000000.0,
-            "positions": {
-                "000001.SZ": {"volume": 1000, "available_volume": 1000, "avg_cost": 10.0},
-                "000002.SZ": {"volume": 500, "available_volume": 500, "avg_cost": 20.0},
+        _make_account_state_json(
+            state_path,
+            {
+                "nav": 1000000.0,
+                "available_cash": 989990.0,
+                "start_of_day_nav": 1000000.0,
+                "positions": {
+                    "000001.SZ": {"volume": 1000, "available_volume": 1000, "avg_cost": 10.0},
+                    "000002.SZ": {"volume": 500, "available_volume": 500, "avg_cost": 20.0},
+                },
             },
-        })
+        )
 
         # 模拟 execution-monitor-engine.run() 返回的 metadata
         execution_metadata = {
@@ -203,7 +255,25 @@ class TestExecutionEngineIntegration:
         assert "账户概览" in html
         assert "风控指标" in html
         # 验证账户数据正确读取
-        assert "1,000,000" in html or "1000000" in html
+        #
+        # ⚠️ 断言改写说明（F-3 修复，2026-08-31，Linus6）：
+        # 原断言为 ``"1,000,000" in html or "1000000" in html``，它验证的是
+        # 「报告渲染了 metadata 里宣称的 nav」。修复前 nav 是**冻结值**（引擎
+        # 成交后从不更新 self.nav），故报告照抄 1,000,000.00，断言恒绿。
+        #
+        # 但本夹具的 account_state.json 自身**并不自洽**：
+        #     nav = 1,000,000.00
+        #     cash = 989,990.00，持仓成本 = 1000×10 + 500×20 = 20,000.00
+        #     → 真实净值应为 1,009,990.00（与宣称值差 9,990）
+        # 即：该夹具的 nav 字段本身就是 F-3 缺陷的产物（未扣/未计的陈旧值）。
+        #
+        # F-3 后渲染层改为按 cash + Σ(volume × price) 重算，故断言改为校验
+        # **重算后的自洽值**。这不是放宽，而是从「报告有没有照抄一个已知失真
+        # 的数」升级为「报告有没有算出正确的数」。
+        assert "1,009,990.00" in html, (
+            "账户净值应按 cash(989,990) + 持仓成本(20,000) = 1,009,990.00 重算；"
+            "若回落为 1,000,000.00 说明 F-3 修复未生效（nav 仍在照抄冻结快照）"
+        )
 
         # 验证 P1 持仓明细表
         assert "持仓明细" in html
@@ -283,19 +353,25 @@ class TestExecutionEngineIntegration:
         status_mod = _load_status_server()
 
         state_path = tmp_path / "account_state.json"
-        _make_account_state_json(state_path, {
-            "nav": 1050000.0,
-            "available_cash": 50000.0,
-            "start_of_day_nav": 1000000.0,
-            "positions": {"000001.SZ": {"volume": 1000, "avg_cost": 10.0}},
-        })
+        _make_account_state_json(
+            state_path,
+            {
+                "nav": 1050000.0,
+                "available_cash": 50000.0,
+                "start_of_day_nav": 1000000.0,
+                "positions": {"000001.SZ": {"volume": 1000, "avg_cost": 10.0}},
+            },
+        )
 
         audit_path = tmp_path / "trade_log.jsonl"
-        _make_trade_log_jsonl(audit_path, [
-            {"status": "filled"},
-            {"status": "filled"},
-            {"status": "rejected"},
-        ])
+        _make_trade_log_jsonl(
+            audit_path,
+            [
+                {"status": "filled"},
+                {"status": "filled"},
+                {"status": "rejected"},
+            ],
+        )
 
         server = status_mod.StatusServer(
             account_state_path=str(state_path),

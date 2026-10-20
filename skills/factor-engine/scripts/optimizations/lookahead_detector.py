@@ -34,15 +34,14 @@ Look-ahead Bias Detector
 ``detect_train_test_leakage(train_dates, test_dates, purge_gap_days)``
    检查时间序列切分是否有泄漏 (类型 5)。
 """
+
 from __future__ import annotations
 
-import ast
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Sequence
 
-import numpy as np
 import pandas as pd
 
 logger = logging.getLogger("quant_opt.lookahead")
@@ -53,8 +52,8 @@ class BiasIssue:
     """单个前视偏差问题"""
 
     code: str
-    severity: str          # "error" | "warning"
-    location: str          # 行列或代码位置
+    severity: str  # "error" | "warning"
+    location: str  # 行列或代码位置
     description: str
 
     def to_dict(self) -> dict:
@@ -95,9 +94,7 @@ class BiasReport:
 # ---------------------------------------------------------------------------
 _NEGATIVE_SHIFT_RE = re.compile(r"\.shift\(\s*-\s*\d+")
 # 更宽松: 匹配 .rolling(...) 后跟 1~4 个方法调用 (但不一定有 shift)
-_ROLLING_PATTERN_RE = re.compile(
-    r"\.rolling\([^)]*\)"
-)
+_ROLLING_PATTERN_RE = re.compile(r"\.rolling\([^)]*\)")
 _SHIFT_AFTER_ROLLING_RE = re.compile(
     r"\.rolling\([^)]*\)(?:\.[a-z_][a-z_0-9]*\([^)]*\))*\s*(?:\.[a-z_][a-z_0-9]*\([^)]*\))*"
 )
@@ -128,7 +125,7 @@ def detect_in_code(source: str, filename: str = "<source>") -> BiasReport:
         if _ROLLING_PATTERN_RE.search(line):
             # 简化启发: 找 .rolling(...) 出现位置，看其后面 (同一行内) 是否出现 .shift(
             for m in _ROLLING_PATTERN_RE.finditer(line):
-                after = line[m.end():]
+                after = line[m.end() :]
                 # 若 .rolling 之后还调用了 .shift( 正数 ) 则视为 OK
                 if re.search(r"\.shift\(\s*-?\d*\s*\)", after):
                     continue
@@ -182,7 +179,7 @@ def detect_in_dataframe(
             BiasIssue(
                 code="LOOKAHEAD_LABEL_IN_FEATURES",
                 severity="error",
-                location=f"<dataframe> columns",
+                location="<dataframe> columns",
                 description=f"标签列 {label_col} 出现在特征列中，会导致 100% 训练准确率。",
             )
         )
@@ -198,9 +195,7 @@ def detect_in_dataframe(
                     code="LOOKAHEAD_FORWARD_FEATURE",
                     severity="warning",
                     location=f"<dataframe> column {c}",
-                    description=(
-                        f"特征 {c} 命名含 forward/next/future 等字样，请确认其仅使用 t 时刻及以前的数据。"
-                    ),
+                    description=(f"特征 {c} 命名含 forward/next/future 等字样，请确认其仅使用 t 时刻及以前的数据。"),
                 )
             )
 
@@ -234,10 +229,7 @@ def detect_train_test_leakage(
                 code="LEAKAGE_OVERLAP",
                 severity="error",
                 location="<time split>",
-                description=(
-                    f"训练集最大日期 {train_max.date()} >= 测试集最小日期 {test_min.date()}，"
-                    f"存在时间重叠。"
-                ),
+                description=(f"训练集最大日期 {train_max.date()} >= 测试集最小日期 {test_min.date()}，存在时间重叠。"),
             )
         )
 
@@ -248,9 +240,7 @@ def detect_train_test_leakage(
                 code="LEAKAGE_INSUFFICIENT_PURGE",
                 severity="warning",
                 location="<time split>",
-                description=(
-                    f"训练末与测试起点间隔仅 {gap} 天，少于 purge_gap_days={purge_gap_days}。"
-                ),
+                description=(f"训练末与测试起点间隔仅 {gap} 天，少于 purge_gap_days={purge_gap_days}。"),
             )
         )
 
@@ -261,10 +251,7 @@ def detect_train_test_leakage(
                 code="LEAKAGE_TEST_BEFORE_TRAIN",
                 severity="error",
                 location="<time split>",
-                description=(
-                    f"测试集最大日期 {test_max.date()} 早于训练集最小日期 {train_min.date()}，"
-                    "切分时序颠倒。"
-                ),
+                description=(f"测试集最大日期 {test_max.date()} 早于训练集最小日期 {train_min.date()}，切分时序颠倒。"),
             )
         )
 
@@ -275,12 +262,12 @@ def detect_train_test_leakage(
 # 4) 高层便捷函数
 # ---------------------------------------------------------------------------
 def run_full_check(
-    source: Optional[str] = None,
-    df: Optional[pd.DataFrame] = None,
-    label_col: Optional[str] = None,
-    feature_cols: Optional[Sequence[str]] = None,
-    train_dates: Optional[Iterable[pd.Timestamp]] = None,
-    test_dates: Optional[Iterable[pd.Timestamp]] = None,
+    source: str | None = None,
+    df: pd.DataFrame | None = None,
+    label_col: str | None = None,
+    feature_cols: Sequence[str] | None = None,
+    train_dates: Iterable[pd.Timestamp] | None = None,
+    test_dates: Iterable[pd.Timestamp] | None = None,
     purge_gap_days: int = 0,
     filename: str = "<source>",
 ) -> BiasReport:

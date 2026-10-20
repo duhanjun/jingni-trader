@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """执行监控报告插件 — 渲染器（阶段 B：自包含）。
 
 自包含化：本插件不再依赖 engine.py 内部函数 / _engine_access。
@@ -8,6 +7,7 @@
 
 数据缺失容错：任一上游字段缺失时显示「数据不可用」占位，不阻塞生成。
 """
+
 from __future__ import annotations
 
 import os
@@ -25,7 +25,7 @@ def render(data: Dict[str, Any], ctx, output_path: str) -> str:
         output_path: 输出 HTML 路径
     """
     # 1. 定位 EXECUTION 产物
-    execution_artifact = ctx.get_artifact("EXECUTION") if hasattr(ctx, 'get_artifact') else None
+    execution_artifact = ctx.get_artifact("EXECUTION") if hasattr(ctx, "get_artifact") else None
     if not execution_artifact:
         raise RuntimeError("未找到 EXECUTION 产物，无法生成执行监控报告。请先执行模拟/实盘交易。")
 
@@ -38,28 +38,23 @@ def render(data: Dict[str, Any], ctx, output_path: str) -> str:
     # ctx.metadata["EXECUTION"]（而非 "execution_metadata"）。此前读取 key 不匹配，
     # 导致 mode/backend/账户快照全部丢失、报告 mode 永远回退为 paper。
     # 优先读 "EXECUTION"，并兼容旧 "execution_metadata"。
-    meta = getattr(ctx, 'metadata', {}) or {}
-    execution_metadata = (
-        meta.get("EXECUTION") if isinstance(meta.get("EXECUTION"), dict) else {}
-    ) or (meta.get("execution_metadata") if isinstance(meta.get("execution_metadata"), dict) else {})
+    meta = getattr(ctx, "metadata", {}) or {}
+    execution_metadata = (meta.get("EXECUTION") if isinstance(meta.get("EXECUTION"), dict) else {}) or (
+        meta.get("execution_metadata") if isinstance(meta.get("execution_metadata"), dict) else {}
+    )
 
     # 3. 提取止损信号（跨引擎引用，来自 portfolio-risk-engine）
     portfolio_metadata = meta.get("portfolio_metadata", {}) or {}
     stop_signals = portfolio_metadata.get("stop_signals", {}) or {}
 
     # 4. 读取风控阈值（从环境变量或使用默认值）
-    max_daily_loss_ratio = float(os.environ.get(
-        "MAX_DAILY_LOSS_RATIO",
-        os.environ.get("QUANT_MAX_DAILY_LOSS_RATIO", "0.02")
-    ))
-    max_single_order_ratio = float(os.environ.get(
-        "MAX_SINGLE_ORDER_RATIO",
-        os.environ.get("QUANT_MAX_SINGLE_ORDER_RATIO", "0.10")
-    ))
-    max_order_frequency = int(os.environ.get(
-        "MAX_ORDER_FREQUENCY",
-        os.environ.get("QUANT_MAX_ORDER_FREQUENCY", "2")
-    ))
+    max_daily_loss_ratio = float(
+        os.environ.get("MAX_DAILY_LOSS_RATIO", os.environ.get("QUANT_MAX_DAILY_LOSS_RATIO", "0.02"))
+    )
+    max_single_order_ratio = float(
+        os.environ.get("MAX_SINGLE_ORDER_RATIO", os.environ.get("QUANT_MAX_SINGLE_ORDER_RATIO", "0.10"))
+    )
+    max_order_frequency = int(os.environ.get("MAX_ORDER_FREQUENCY", os.environ.get("QUANT_MAX_ORDER_FREQUENCY", "2")))
 
     # 5. 生成 HTML 报告
     html_content = build_execution_report(

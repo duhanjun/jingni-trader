@@ -10,10 +10,8 @@ LIVE 模式前端轮询脚本生成器
 
 脚本零外部依赖（原生 fetch + DOM API）。
 """
-from __future__ import annotations
 
-import json
-from typing import Any, Dict
+from __future__ import annotations
 
 
 def _mode_label(mode: str) -> str:
@@ -241,9 +239,7 @@ def should_enable_live_polling(mode: str, env_trade_mode: str = "") -> bool:
     """
     if mode == "live":
         return True
-    if env_trade_mode.lower() == "live":
-        return True
-    return False
+    return env_trade_mode.lower() == "live"
 
 
 def render_live_block(

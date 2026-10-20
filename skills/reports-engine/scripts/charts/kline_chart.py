@@ -1,354 +1,75 @@
 """
 K线图生成模块
-生成带均线叠加和成交量的交互式HTML K线图
-支持 Plotly 和 TradingView lightweight-charts 两种渲染引擎
+生成自包含 HTML K线图（TradingView Lightweight Charts 引擎，库内联，离线可用）
+
+版本锁定 lightweight-charts@4.1.3（standalone production，Apache-2.0）。
+图表库以 vendor/lightweight-charts.standalone.production.js 形式随仓发布，
+生成 HTML 时内联进 <script>，产物零外链、断网可渲染。
 """
+
+from __future__ import annotations
+
 import json
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+import os
+import uuid
 import pandas as pd
 import numpy as np
-from typing import Optional, List, Dict, Any
+from typing import List, Dict
 
-try:
-    from scripts.config import CHART_THEME
-except ImportError:
-    CHART_THEME = "plotly_white"
+# A股颜色惯例：红涨绿跌（TradingView 默认主题沿用）
+UP_COLOR = "#ef5350"  # 红色 - 上涨
+DOWN_COLOR = "#26a69a"  # 绿色 - 下跌
+MA_COLORS = ["#ff7f0e", "#1f77b4", "#9467bd", "#8c564b", "#e377c2"]
 
-# A股颜色惯例：红涨绿跌
-UP_COLOR = '#d62728'    # 红色 - 上涨
-DOWN_COLOR = '#2ca02c'  # 绿色 - 下跌
-MA_COLORS = ['#ff7f0e', '#1f77b4', '#9467bd', '#8c564b', '#e377c2']
+# 日期轴净空预留（2026-10-17 Damon 截图反馈修复）：TradingView timeScale 绘制在
+# 画布**最底行**，与相邻块零净空时日期行呈「被裁切/遮挡」观感——主图日期轴紧贴
+# 成交量 Tab 栏上沿、指标图日期轴紧贴卡片下边缘。两个图表包裹层各预留固定净空
+# （padding-bottom 落在 border 内侧，卡片左右边框连续不断裂），保证日期轴完整可见。
+# 回归钉：tests/reports_engine/test_kline_chart.py::TestKlineChartAxisClearance。
+AXIS_CLEARANCE_PX = 10
+
+# 内嵌的 lightweight-charts 库文件（随仓发布，Apache-2.0，版本 4.1.3）
+VENDOR_LIB_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "vendor",
+    "lightweight-charts.standalone.production.js",
+)
+
+# 模块级缓存：库文件只读一次
+_LWC_LIB_CACHE: str | None = None
 
 
 class KlineChartGenerator:
-    """K线图生成器"""
+    """K线图生成器（TradingView Lightweight Charts 引擎，自包含）"""
 
-    def generate(self, df: pd.DataFrame,
-                 stock_code: str = "",
-                 stock_name: str = "",
-                 ma_periods: List[int] = None,
-                 support_resistance: Optional[Dict] = None,
-                 height: int = 600) -> go.Figure:
+    @classmethod
+    def _load_vendored_lib(cls) -> str:
+        """读取随仓内嵌的 lightweight-charts 库源码。
+
+        库文件缺失时**硬失败**（拒绝降级为 CDN 外链），以 fail-closed 守住
+        "产物零外链"红线——与 plotly_inline 的图库缺失处理一致。
         """
-        生成K线图
+        global _LWC_LIB_CACHE
+        if _LWC_LIB_CACHE is None:
+            if not os.path.exists(VENDOR_LIB_PATH):
+                raise RuntimeError(
+                    "lightweight-charts 库文件未就位（vendor/ 缺失）——K线图拒绝降级为 CDN 外链，"
+                    "请检查 reports-engine/scripts/charts/vendor/ 完整性"
+                )
+            with open(VENDOR_LIB_PATH, encoding="utf-8") as _f:
+                _LWC_LIB_CACHE = _f.read()
+        return _LWC_LIB_CACHE
 
-        参数:
-            df: OHLCV数据，含 date, open, high, low, close, volume 列
-            stock_code: 股票代码
-            stock_name: 股票名称
-            ma_periods: 均线周期列表，默认 [5, 10, 20, 60]
-            support_resistance: 支撑阻力位数据，用于在图上标注水平线
-            height: 图表高度
-
-        返回:
-            plotly Figure 对象
-        """
-        if df is None or df.empty:
-            fig = go.Figure()
-            fig.update_layout(title="无数据", template=CHART_THEME)
-            return fig
-
-        if ma_periods is None:
-            ma_periods = [5, 10, 20, 60]
-
-        df = df.copy()
-        if 'date' in df.columns:
-            df['date'] = pd.to_datetime(df['date'])
-
-        # 创建子图：价格（80%）+ 成交量（20%）
-        fig = make_subplots(
-            rows=2, cols=1,
-            shared_xaxes=True,
-            vertical_spacing=0.05,
-            row_heights=[0.8, 0.2],
-            subplot_titles=("价格走势", "成交量"),
-        )
-
-        # K线图 - A股惯例：红涨绿跌
-        fig.add_trace(
-            go.Candlestick(
-                x=df['date'],
-                open=df['open'],
-                high=df['high'],
-                low=df['low'],
-                close=df['close'],
-                increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
-                decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
-                name='K线',
-                showlegend=False,
-            ),
-            row=1, col=1
-        )
-
-        # 均线叠加
-        for i, period in enumerate(ma_periods):
-            if period <= 0:
-                continue
-            ma = df['close'].rolling(window=period).mean()
-            color = MA_COLORS[i % len(MA_COLORS)]
-            fig.add_trace(
-                go.Scatter(
-                    x=df['date'],
-                    y=ma,
-                    mode='lines',
-                    name=f'MA{period}',
-                    line=dict(color=color, width=1.5),
-                ),
-                row=1, col=1
-            )
-
-        # 成交量柱状图 - 按涨跌着色
-        vol_colors = [UP_COLOR if c >= o else DOWN_COLOR
-                      for c, o in zip(df['close'], df['open'])]
-        fig.add_trace(
-            go.Bar(
-                x=df['date'],
-                y=df['volume'],
-                marker_color=vol_colors,
-                name='成交量',
-                showlegend=False,
-            ),
-            row=2, col=1
-        )
-
-        # 支撑阻力位水平线
-        if support_resistance:
-            self._add_support_resistance_lines(fig, support_resistance)
-
-        # 标题
-        title_parts = []
-        if stock_name:
-            title_parts.append(stock_name)
-        if stock_code:
-            title_parts.append(stock_code)
-        title = f"{' '.join(title_parts)} K线图" if title_parts else "K线图"
-
-        fig.update_layout(
-            title=title,
-            height=height,
-            template=CHART_THEME,
-            hovermode='x unified',
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-            xaxis_rangeslider_visible=False,
-            xaxis2_rangeslider_visible=False,
-        )
-
-        fig.update_yaxes(title_text="价格", row=1, col=1)
-        fig.update_yaxes(title_text="成交量", row=2, col=1)
-        fig.update_xaxes(title_text="日期", row=2, col=1)
-
-        return fig
-
-    def generate_full_chart(self, df: pd.DataFrame,
-                            stock_code: str = "",
-                            stock_name: str = "",
-                            ma_periods: List[int] = None,
-                            support_resistance: Optional[Dict] = None,
-                            height: int = 1200) -> go.Figure:
-        """
-        生成K线+成交量+MACD+RSI+KDJ五合一联动图
-        所有子图共享x轴，悬停时十字光标同步联动
-
-        参数:
-            df: OHLCV数据，含 date, open, high, low, close, volume 列
-            stock_code: 股票代码
-            stock_name: 股票名称
-            ma_periods: 均线周期列表，默认 [5, 10, 20, 60]
-            support_resistance: 支撑阻力位数据
-            height: 图表高度
-
-        返回:
-            plotly Figure 对象
-        """
-        if df is None or df.empty:
-            fig = go.Figure()
-            fig.update_layout(title="无数据", template=CHART_THEME)
-            return fig
-
-        if ma_periods is None:
-            ma_periods = [5, 10, 20, 60]
-
-        df = df.copy()
-        if 'date' in df.columns:
-            df['date'] = pd.to_datetime(df['date'])
-
-        close = df['close']
-
-        # ---- 预计算所有指标 ----
-        # MACD
-        ema12 = close.ewm(span=12, adjust=False).mean()
-        ema26 = close.ewm(span=26, adjust=False).mean()
-        dif = ema12 - ema26
-        dea = dif.ewm(span=9, adjust=False).mean()
-        macd_hist = 2 * (dif - dea)
-        hist_colors = [UP_COLOR if v >= 0 else DOWN_COLOR for v in macd_hist]
-
-        # RSI
-        period = 14
-        delta = close.diff()
-        gain = delta.where(delta > 0, 0.0)
-        loss = -delta.where(delta < 0, 0.0)
-        avg_gain = gain.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
-        avg_loss = loss.ewm(alpha=1.0 / period, min_periods=period, adjust=False).mean()
-        rs = avg_gain / avg_loss.replace(0, np.nan)
-        rsi = (100 - 100 / (1 + rs)).fillna(50)
-
-        # KDJ
-        n_kdj = 9
-        low_min = df['low'].rolling(window=n_kdj, min_periods=1).min()
-        high_max = df['high'].rolling(window=n_kdj, min_periods=1).max()
-        rsv = (close - low_min) / (high_max - low_min).replace(0, np.nan) * 100
-        rsv = rsv.fillna(50)
-        k_val = rsv.ewm(com=2, adjust=False).mean()
-        d_val = k_val.ewm(com=2, adjust=False).mean()
-        j_val = 3 * k_val - 2 * d_val
-
-        # ---- 创建5行联动子图 ----
-        fig = make_subplots(
-            rows=5, cols=1,
-            shared_xaxes=True,
-            vertical_spacing=0.02,
-            row_heights=[0.40, 0.12, 0.16, 0.16, 0.16],
-            subplot_titles=(
-                f"{' '.join([stock_name, stock_code])} K线走势".strip(),
-                "成交量",
-                "MACD",
-                "RSI(14)",
-                "KDJ(9,3,3)",
-            ),
-        )
-
-        # Row 1: K线
-        fig.add_trace(
-            go.Candlestick(
-                x=df['date'], open=df['open'], high=df['high'],
-                low=df['low'], close=df['close'],
-                increasing=dict(line=dict(color=UP_COLOR), fillcolor=UP_COLOR),
-                decreasing=dict(line=dict(color=DOWN_COLOR), fillcolor=DOWN_COLOR),
-                name='K线', showlegend=False,
-            ), row=1, col=1
-        )
-
-        # Row 1: 均线叠加
-        for i, period_ma in enumerate(ma_periods):
-            if period_ma <= 0:
-                continue
-            ma = close.rolling(window=period_ma).mean()
-            color = MA_COLORS[i % len(MA_COLORS)]
-            fig.add_trace(
-                go.Scatter(
-                    x=df['date'], y=ma,
-                    mode='lines', name=f'MA{period_ma}',
-                    line=dict(color=color, width=1.5),
-                ), row=1, col=1
-            )
-
-        # Row 1: 支撑阻力位
-        if support_resistance:
-            self._add_support_resistance_lines(fig, support_resistance)
-
-        # Row 2: 成交量
-        vol_colors = [UP_COLOR if c >= o else DOWN_COLOR
-                      for c, o in zip(df['close'], df['open'])]
-        fig.add_trace(
-            go.Bar(
-                x=df['date'], y=df['volume'],
-                marker_color=vol_colors, name='成交量', showlegend=False,
-            ), row=2, col=1
-        )
-
-        # Row 3: MACD
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=dif, mode='lines', name='DIF',
-                       line=dict(color='#1f77b4', width=1.5), showlegend=False),
-            row=3, col=1
-        )
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=dea, mode='lines', name='DEA',
-                       line=dict(color='#ff7f0e', width=1.5), showlegend=False),
-            row=3, col=1
-        )
-        fig.add_trace(
-            go.Bar(x=df['date'], y=macd_hist, marker_color=hist_colors,
-                   name='MACD', showlegend=False),
-            row=3, col=1
-        )
-        fig.add_hline(y=0, line=dict(color='gray', width=0.5), row=3, col=1)
-
-        # Row 4: RSI
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=rsi, mode='lines', name='RSI',
-                       line=dict(color='#1f77b4', width=1.5), showlegend=False),
-            row=4, col=1
-        )
-        fig.add_hline(y=70, line=dict(color=UP_COLOR, width=1, dash='dash'), row=4, col=1)
-        fig.add_hline(y=30, line=dict(color=DOWN_COLOR, width=1, dash='dash'), row=4, col=1)
-        fig.add_hline(y=50, line=dict(color='gray', width=0.5, dash='dot'), row=4, col=1)
-        fig.add_hrect(y0=70, y1=100, fillcolor=UP_COLOR, opacity=0.05, line_width=0, row=4, col=1)
-        fig.add_hrect(y0=0, y1=30, fillcolor=DOWN_COLOR, opacity=0.05, line_width=0, row=4, col=1)
-
-        # Row 5: KDJ
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=k_val, mode='lines', name='K',
-                       line=dict(color='#1f77b4', width=1.5), showlegend=False),
-            row=5, col=1
-        )
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=d_val, mode='lines', name='D',
-                       line=dict(color='#ff7f0e', width=1.5), showlegend=False),
-            row=5, col=1
-        )
-        fig.add_trace(
-            go.Scatter(x=df['date'], y=j_val, mode='lines', name='J',
-                       line=dict(color='#9467bd', width=1.5), showlegend=False),
-            row=5, col=1
-        )
-        fig.add_hline(y=80, line=dict(color=UP_COLOR, width=0.8, dash='dash'), row=5, col=1)
-        fig.add_hline(y=20, line=dict(color=DOWN_COLOR, width=0.8, dash='dash'), row=5, col=1)
-        fig.add_hline(y=50, line=dict(color='gray', width=0.5, dash='dot'), row=5, col=1)
-
-        # ---- 全局布局 ----
-        title_parts = []
-        if stock_name:
-            title_parts.append(stock_name)
-        if stock_code:
-            title_parts.append(stock_code)
-        title = f"{' '.join(title_parts)} 综合技术分析图" if title_parts else "综合技术分析图"
-
-        fig.update_layout(
-            title=title,
-            height=height,
-            template=CHART_THEME,
-            hovermode='x unified',
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-            xaxis_rangeslider_visible=False,
-            xaxis2_rangeslider_visible=False,
-            xaxis3_rangeslider_visible=False,
-            xaxis4_rangeslider_visible=False,
-            xaxis5_rangeslider_visible=False,
-        )
-
-        fig.update_yaxes(title_text="价格", row=1, col=1)
-        fig.update_yaxes(title_text="成交量", row=2, col=1)
-        fig.update_yaxes(title_text="MACD", row=3, col=1)
-        fig.update_yaxes(title_text="RSI", range=[0, 100], row=4, col=1)
-        fig.update_yaxes(title_text="KDJ", range=[0, 100], row=5, col=1)
-        fig.update_xaxes(title_text="日期", row=5, col=1)
-
-        return fig
-
-    # ================================================================
-    # TradingView lightweight-charts 渲染引擎
-    # ================================================================
-
-    def generate_tradingview_chart(self, df: pd.DataFrame,
-                                   stock_code: str = "",
-                                   stock_name: str = "",
-                                   ma_periods: List[int] = None,
-                                   support_resistance: Optional[Dict] = None,
-                                   show_support_resistance: bool = False,
-                                   height: int = 800) -> str:
+    def generate_kline_html(
+        self,
+        df: pd.DataFrame,
+        stock_code: str = "",
+        stock_name: str = "",
+        ma_periods: List[int] = None,
+        support_resistance: Dict | None = None,
+        show_support_resistance: bool = False,
+        height: int = 800,
+    ) -> str:
         """
         使用 TradingView lightweight-charts 生成专业级 K线图
         K线主图占大部分空间，下方有指标切换标签栏
@@ -362,10 +83,10 @@ class KlineChartGenerator:
             ma_periods = [5, 10, 20, 60]
 
         df = df.copy()
-        if 'date' in df.columns:
-            df['date'] = pd.to_datetime(df['date'])
+        if "date" in df.columns:
+            df["date"] = pd.to_datetime(df["date"])
 
-        close = df['close']
+        close = df["close"]
 
         # ---- 预计算所有指标 ----
         # MACD
@@ -387,8 +108,8 @@ class KlineChartGenerator:
 
         # KDJ
         n_kdj = 9
-        low_min = df['low'].rolling(window=n_kdj, min_periods=1).min()
-        high_max = df['high'].rolling(window=n_kdj, min_periods=1).max()
+        low_min = df["low"].rolling(window=n_kdj, min_periods=1).min()
+        high_max = df["high"].rolling(window=n_kdj, min_periods=1).max()
         rsv = (close - low_min) / (high_max - low_min).replace(0, np.nan) * 100
         rsv = rsv.fillna(50)
         k_val = rsv.ewm(com=2, adjust=False).mean()
@@ -404,13 +125,13 @@ class KlineChartGenerator:
 
         # WR (Williams %R)
         wr_period = 14
-        wr_high = df['high'].rolling(window=wr_period).max()
-        wr_low = df['low'].rolling(window=wr_period).min()
+        wr_high = df["high"].rolling(window=wr_period).max()
+        wr_low = df["low"].rolling(window=wr_period).min()
         wr = (wr_high - close) / (wr_high - wr_low).replace(0, np.nan) * -100
 
         # CCI (Commodity Channel Index)
         cci_period = 20
-        tp = (df['high'] + df['low'] + close) / 3
+        tp = (df["high"] + df["low"] + close) / 3
         tp_sma = tp.rolling(window=cci_period).mean()
         tp_mad = tp.rolling(window=cci_period).apply(lambda x: np.abs(x - x.mean()).mean(), raw=True)
         cci = (tp - tp_sma) / (0.015 * tp_mad.replace(0, np.nan))
@@ -419,33 +140,30 @@ class KlineChartGenerator:
         obv = pd.Series(0.0, index=df.index)
         for i in range(1, len(df)):
             if close.iloc[i] > close.iloc[i - 1]:
-                obv.iloc[i] = obv.iloc[i - 1] + df['volume'].iloc[i]
+                obv.iloc[i] = obv.iloc[i - 1] + df["volume"].iloc[i]
             elif close.iloc[i] < close.iloc[i - 1]:
-                obv.iloc[i] = obv.iloc[i - 1] - df['volume'].iloc[i]
+                obv.iloc[i] = obv.iloc[i - 1] - df["volume"].iloc[i]
             else:
                 obv.iloc[i] = obv.iloc[i - 1]
 
         # ---- 构建JSON数据 ----
         chart_data = []
         for i, row in df.iterrows():
-            d = row['date']
-            if hasattr(d, 'strftime'):
-                ts = d.strftime('%Y-%m-%d')
-            else:
-                ts = str(d)
+            d = row["date"]
+            ts = d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)
             entry = {
                 "time": ts,
-                "open": round(float(row['open']), 2),
-                "high": round(float(row['high']), 2),
-                "low": round(float(row['low']), 2),
-                "close": round(float(row['close']), 2),
-                "volume": int(row['volume']),
+                "open": round(float(row["open"]), 2),
+                "high": round(float(row["high"]), 2),
+                "low": round(float(row["low"]), 2),
+                "close": round(float(row["close"]), 2),
+                "volume": int(row["volume"]),
             }
             idx = df.index.get_loc(i)
             # 均线
             for p in ma_periods:
                 if p > 0 and idx >= p - 1:
-                    ma_val = close.iloc[max(0, idx - p + 1):idx + 1].mean()
+                    ma_val = close.iloc[max(0, idx - p + 1) : idx + 1].mean()
                     entry[f"ma{p}"] = round(float(ma_val), 2)
             # MACD
             entry["dif"] = round(float(dif.iloc[idx]), 4) if not np.isnan(dif.iloc[idx]) else None
@@ -472,16 +190,15 @@ class KlineChartGenerator:
         # 支撑阻力位（仅在显式要求时显示）
         sr_lines = []
         if show_support_resistance and support_resistance:
-            for level in (support_resistance.get('resistance', []))[:4]:
+            for level in (support_resistance.get("resistance", []))[:4]:
                 price = self._extract_level_price(level)
                 if price and not np.isnan(price):
                     sr_lines.append({"price": round(price, 2), "color": UP_COLOR, "title": f"阻力 {price:.2f}"})
-            for level in (support_resistance.get('support', []))[:4]:
+            for level in (support_resistance.get("support", []))[:4]:
                 price = self._extract_level_price(level)
                 if price and not np.isnan(price):
                     sr_lines.append({"price": round(price, 2), "color": DOWN_COLOR, "title": f"支撑 {price:.2f}"})
 
-        import uuid
         container_id = "tv_chart_" + uuid.uuid4().hex[:8]
 
         title_parts = []
@@ -499,8 +216,9 @@ class KlineChartGenerator:
         kline_height = int(height * 0.62)
         indicator_height = int(height * 0.35)
 
+        lwc_lib = self._load_vendored_lib()
         html = f'''<div id="{container_id}" style="width:100%;font-family:'PingFang SC','Microsoft YaHei',sans-serif;"></div>
-<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>{lwc_lib}</script>
 <script>
 (function() {{
     var container = document.getElementById('{container_id}');
@@ -537,7 +255,7 @@ class KlineChartGenerator:
 
     // ---- K线主图容器 ----
     var klineWrapper = document.createElement('div');
-    klineWrapper.style.cssText = 'position:relative;width:100%;border:1px solid #e0e3eb;border-bottom:none;';
+    klineWrapper.style.cssText = 'position:relative;width:100%;border:1px solid #e0e3eb;border-bottom:none;padding-bottom:{AXIS_CLEARANCE_PX}px;';
     var klineDiv = document.createElement('div');
     klineDiv.style.cssText = 'width:100%;height:{kline_height}px;';
     klineWrapper.appendChild(klineDiv);
@@ -581,7 +299,7 @@ class KlineChartGenerator:
 
     // ---- 指标面板容器 ----
     var indicatorWrapper = document.createElement('div');
-    indicatorWrapper.style.cssText = 'position:relative;width:100%;border:1px solid #e0e3eb;border-top:none;border-radius:0 0 4px 4px;';
+    indicatorWrapper.style.cssText = 'position:relative;width:100%;border:1px solid #e0e3eb;border-top:none;border-radius:0 0 4px 4px;padding-bottom:{AXIS_CLEARANCE_PX}px;';
     var indicatorDiv = document.createElement('div');
     indicatorDiv.style.cssText = 'width:100%;height:{indicator_height}px;';
     indicatorWrapper.appendChild(indicatorDiv);
@@ -839,55 +557,12 @@ class KlineChartGenerator:
 
         return html
 
-    def _add_support_resistance_lines(self, fig: go.Figure, sr: Dict):
-        """添加支撑阻力位水平线"""
-        # 支撑位
-        support_levels = sr.get('support', sr.get('support_levels', []))
-        if isinstance(support_levels, (int, float)):
-            support_levels = [support_levels]
-
-        for level in support_levels:
-            price = self._extract_level_price(level)
-            if price is None or (isinstance(price, float) and np.isnan(price)):
-                continue
-            label = f"支撑: {price:.2f}"
-            if isinstance(level, dict) and level.get('type'):
-                label = f"支撑({level['type']}): {price:.2f}"
-            fig.add_hline(
-                y=price,
-                line=dict(color=DOWN_COLOR, width=1, dash='dash'),
-                annotation_text=label,
-                annotation_position="bottom left",
-                row=1, col=1,
-            )
-
-        # 阻力位
-        resistance_levels = sr.get('resistance', sr.get('resistance_levels', []))
-        if isinstance(resistance_levels, (int, float)):
-            resistance_levels = [resistance_levels]
-
-        for level in resistance_levels:
-            price = self._extract_level_price(level)
-            if price is None or (isinstance(price, float) and np.isnan(price)):
-                continue
-            label = f"阻力: {price:.2f}"
-            if isinstance(level, dict) and level.get('type'):
-                label = f"阻力({level['type']}): {price:.2f}"
-            fig.add_hline(
-                y=price,
-                line=dict(color=UP_COLOR, width=1, dash='dash'),
-                annotation_text=label,
-                annotation_position="top left",
-                row=1, col=1,
-            )
-
-    @staticmethod
-    def _extract_level_price(level) -> Optional[float]:
+    def _extract_level_price(level) -> float | None:
         """从支撑阻力位数据中提取价格值"""
         if level is None:
             return None
         if isinstance(level, (int, float)):
             return float(level)
         if isinstance(level, dict):
-            return level.get('price')
+            return level.get("price")
         return None

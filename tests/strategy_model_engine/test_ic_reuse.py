@@ -1,18 +1,23 @@
-"""IC 计算统一复用回归测试（Damon 批准项 A）。
+"""IC 计算统一复用回归测试（跨树回灌：独立仓库 A 树 → core/skills 副本 B 树）。
 
 验证 strategy-model-engine 的 IC 计算已统一复用 factor-engine 的
 ic_vectorized.ic_series_pearson，且：
 - 无真实日期时降级为全局 corr（与原实现数值一致，不破坏既有输出语义）；
 - 有真实截面日期时走截面 IC 均值（量化标准口径，有意升级）。
+
 使用轻量合成数据 + 真实 sklearn（参照 test_model_persistence.py 的加载约定，
 撤销 conftest 对 sklearn 的 MagicMock，避免 RandomForest/IC 计算被 mock 污染）。
+
+回灌说明：本文件与独立仓库 D:\\codebuddy\\jingni-trader 的
+tests/strategy_model_engine/test_ic_reuse.py 同源，仅按本仓库的 ruff 格式
+（双引号、行宽 120）与类型注解风格（``X | None`` 而非 ``Optional[X]``）适配。
 """
+
 from __future__ import annotations
 
 import os
 import sys
 import importlib.util as ilu
-from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -26,8 +31,7 @@ STRATEGY_ENGINE_PATH = os.path.join(STRATEGY_ENGINE_DIR, "engine.py")
 
 def _load_strategy_engine_module():
     """显式加载 strategy-model-engine/engine.py（撤销 sklearn mock，用真实库）。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -36,7 +40,8 @@ def _load_strategy_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -44,9 +49,18 @@ def _load_strategy_engine_module():
         spec.loader.exec_module(pkg)
 
     # 撤销 conftest 对 sklearn/joblib 的 MagicMock，使 IC 计算用真实库
-    for _real in ("sklearn", "sklearn.linear_model", "sklearn.ensemble",
-                  "sklearn.model_selection", "joblib", "mlflow",
-                  "lightgbm", "catboost", "talib", "pandas_ta"):
+    for _real in (
+        "sklearn",
+        "sklearn.linear_model",
+        "sklearn.ensemble",
+        "sklearn.model_selection",
+        "joblib",
+        "mlflow",
+        "lightgbm",
+        "catboost",
+        "talib",
+        "pandas_ta",
+    ):
         sys.modules.pop(_real, None)
 
     # mlflow 懒加载守卫（沿用 OPEN-2026-0814-13 既有方案）：
@@ -58,8 +72,10 @@ def _load_strategy_engine_module():
     # 修复：显式 import 后手动挂回属性，与 strategy-model-engine/engine.py
     # 内的 mlflow 导入守卫保持一致。
     try:
-        import mlflow as _mlflow
         import importlib as _importlib
+
+        import mlflow as _mlflow
+
         _importlib.import_module("mlflow.store")
         if not hasattr(_mlflow, "store"):
             _mlflow.store = sys.modules.get("mlflow.store")
@@ -69,7 +85,6 @@ def _load_strategy_engine_module():
     try:
         spec = ilu.spec_from_file_location("strategy_model_engine_engine", STRATEGY_ENGINE_PATH)
         mod = ilu.module_from_spec(spec)
-        sys.modules["__main__"] = mod  # 部分脚本依赖 __main__ 探查
         sys.modules["strategy_model_engine_engine"] = mod
         spec.loader.exec_module(mod)
         return mod
@@ -89,12 +104,14 @@ def _synthetic(n_codes=3, n_dates=40, n_features=4, seed=0):
     rows = []
     for code in codes:
         for d in dates:
-            rows.append({
-                "code": code,
-                "date": d,
-                "close": 10.0 + rng.normal(0, 1),
-                **{f"f{i}": rng.normal(0, 1) for i in range(n_features)},
-            })
+            rows.append(
+                {
+                    "code": code,
+                    "date": d,
+                    "close": 10.0 + rng.normal(0, 1),
+                    **{f"f{i}": rng.normal(0, 1) for i in range(n_features)},
+                }
+            )
     factor_df = pd.DataFrame(rows)
     price_df = factor_df[["code", "date", "close"]].copy()
     feature_cols = [f"f{i}" for i in range(n_features)]
@@ -130,9 +147,7 @@ class TestICReuse:
         rng = np.random.RandomState(2)
         n_dates = 10
         n_per = 6
-        date_vals = np.repeat(
-            pd.date_range("2024-01-01", periods=n_dates, freq="D").values, n_per
-        )
+        date_vals = np.repeat(pd.date_range("2024-01-01", periods=n_dates, freq="D").values, n_per)
         idx = list(range(len(date_vals)))
         pred = pd.Series(rng.normal(0, 1, len(date_vals)), index=idx)
         y = pd.Series(rng.normal(0, 1, len(date_vals)), index=idx)
@@ -162,7 +177,7 @@ class TestICReuse:
         engine = mod.ModelEngine()
 
         factor_df, price_df, feature_cols = _synthetic(n_codes=10, n_dates=100, seed=5)
-        X, y, dates = engine.prepare_data(factor_df, price_df, feature_cols)
+        X, y, dates, _ = engine.prepare_data(factor_df, price_df, feature_cols)
 
         # test_dates 仅含测试行索引（与 train() 的 train_mask 语义一致）
         n = len(X)

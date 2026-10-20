@@ -7,6 +7,7 @@
 - generate_combined_panel() 返回含多个子图的 Figure
 - 空 DataFrame 应返回空 figure（不抛异常）
 """
+
 from __future__ import annotations
 
 import os
@@ -27,8 +28,7 @@ REPORTS_ENGINE_DIR = os.path.join(ROOT, "skills", "reports-engine")
 
 def _load_indicator_chart_module():
     """加载 reports-engine/scripts/charts/indicator_chart.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -37,7 +37,8 @@ def _load_indicator_chart_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -49,9 +50,7 @@ def _load_indicator_chart_module():
             sys.modules[_m] = mock.MagicMock()
 
     try:
-        target_path = os.path.join(
-            REPORTS_ENGINE_DIR, "scripts", "charts", "indicator_chart.py"
-        )
+        target_path = os.path.join(REPORTS_ENGINE_DIR, "scripts", "charts", "indicator_chart.py")
         spec = ilu.spec_from_file_location("_re_indicator_chart", target_path)
         mod = ilu.module_from_spec(spec)
         sys.modules["_re_indicator_chart"] = mod
@@ -79,9 +78,7 @@ class TestIndicatorChartGenerator:
     @pytest.fixture
     def ohlcv_df(self):
         """单只股票的 OHLCV 数据。"""
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-06-30"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-06-30")
         return df
 
     def test_generate_macd_panel_returns_figure(self, generator, ohlcv_df):
@@ -123,9 +120,7 @@ class TestIndicatorChartGenerator:
         assert len(fig.data) == 7
         # 验证子图布局：含 MACD / RSI / KDJ 子图标题
         # make_subplots 的 subplot 标题存储在 layout.annotations
-        annotations_text = " ".join(
-            str(a.text) for a in (fig.layout.annotations or [])
-        )
+        annotations_text = " ".join(str(a.text) for a in (fig.layout.annotations or []))
         assert "MACD" in annotations_text
         assert "RSI" in annotations_text
         assert "KDJ" in annotations_text

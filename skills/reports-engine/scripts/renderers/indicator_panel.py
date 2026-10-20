@@ -1,4 +1,5 @@
 """指标面板渲染器（带信号标签）"""
+
 import logging
 from typing import Dict, Any
 
@@ -22,15 +23,15 @@ def render_indicator_panel(factor_values: Dict[str, Any], hint: str = "") -> str
 
         formatted = _format_value(val)
         signal = _get_signal(name, val)
-        signal_html = f'<span class="signal-tag {signal["cls"]}">{signal["text"]}</span>' if signal else ''
+        signal_html = f'<span class="signal-tag {signal["cls"]}">{signal["text"]}</span>' if signal else ""
 
-        cards.append(f'''
+        cards.append(f"""
         <div class="metric-card">
             <div class="metric-value">{formatted} {signal_html}</div>
             <div class="metric-label">{label}</div>
-        </div>''')
+        </div>""")
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     return f'{hint_html}<div class="metrics-grid">{"".join(cards)}</div>'
 
 

@@ -19,7 +19,8 @@ O(N_dates) 次 Python 调用降为 1 次向量化操作，性能提升 50-200 �
 - 多前瞻期批量计算
 - IC 时序统计量（均值、标准差、IR、t 统计量、正比例）
 """
-from typing import Dict, Any, List, Optional, Union
+
+from typing import Dict, Any, List
 
 import numpy as np
 import pandas as pd
@@ -157,11 +158,13 @@ def calc_ic_matrix(
             if ic_series.empty:
                 continue
             stats = calc_ic_stats(ic_series)
-            ic_list.append({
-                "factor": factor,
-                "forward_period": forward_col,
-                **stats,
-            })
+            ic_list.append(
+                {
+                    "factor": factor,
+                    "forward_period": forward_col,
+                    **stats,
+                }
+            )
         results[forward_col] = ic_list
 
     return results
@@ -195,9 +198,7 @@ def calc_rank_ic_decay(
 
     # 一次性计算所有前瞻收益
     for p in forward_periods:
-        df[f"_fwd_{p}"] = df.groupby("code")["close"].transform(
-            lambda x: x.shift(-p) / x - 1
-        )
+        df[f"_fwd_{p}"] = df.groupby("code")["close"].transform(lambda x: x.shift(-p) / x - 1)
 
     rows = []
     for p in forward_periods:

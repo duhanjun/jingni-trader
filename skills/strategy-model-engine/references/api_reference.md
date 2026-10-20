@@ -18,13 +18,13 @@
 engine = ModelEngine()
 ```
 
-##### `prepare_data(factor_df, price_df, feature_cols, label_col) -> Tuple[pd.DataFrame, pd.Series, pd.Series]`
+##### `prepare_data(factor_df, price_df, feature_cols, label_col) -> Tuple[pd.DataFrame, pd.Series, pd.Series, pd.Series]`
 
-准备训练数据。
+准备训练数据。X/y/dates/codes 四者位置对齐（均经 `reset_index(drop=True)`）；codes 供 OOS 模式按位置取出测试行的 (code, date)。
 
 **返回：**
 ```python
-(X, y, dates)
+(X, y, dates, codes)
 ```
 
 ##### `purged_group_ts_split(dates, n_splits) -> List[Tuple]`

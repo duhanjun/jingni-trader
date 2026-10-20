@@ -15,12 +15,21 @@ import os
 
 import pytest
 
-# 本文件导入主调度器 engine（cvxpy/pypfopt 原生扩展），归入 heavy 批次以进程隔离运行，
-# 默认安全子集跳过，避免 Windows 原生栈同进程加载竞态段错误（OPEN-2026-0814-13）。
-pytestmark = [
-    pytest.mark.heavy,
-    pytest.mark.requires_sklearn,
-]
+# ⚠️ 模块级 pytestmark 已撤销（OPEN-2026-1008-17）：
+#   本文件曾整体挂 `pytestmark = [heavy, requires_sklearn]`，理由是
+#   「导入主调度器 engine（cvxpy/pypfopt 原生扩展）」。实测该理由不成立——
+#     · `import engine` 结束后 sys.modules 内 sklearn/cvxpy/pypfopt/lightgbm/
+#       polars/scipy **一个都没有**（实测读数：[]）；
+#     · engine.py 内 `grep -n "import sklearn|import cvxpy|import pypfopt"` 命中 0；
+#     · 本文件不调用 run_pipeline，无原生线程竞态面（OPEN-2026-0814-13 的
+#       竞态来自「同进程多次 run_pipeline 遗留后台原生线程」，本文件不触及）。
+#   后果：整文件被默认 addopts（`-m "not heavy and not requires_sklearn"`）整体
+#   deselect，09 单因子路由回归钉（TestFactorIntentRouting）从未进默认阻断门禁。
+#
+#   现按用例打标：**本文件 0 条用例需要 heavy/requires_sklearn**，故不整体挂标、
+#   也不逐条挂标。若将来某条用例改为真实调用 run_pipeline 或引入 sklearn，
+#   须**仅对那一条**补 `@pytest.mark.heavy`（或 requires_sklearn），不得恢复模块级标记——
+#   模块级标记会让新增的路由钉再次静默退出门禁。
 
 
 # ============================================================================
@@ -303,8 +312,18 @@ class TestParseDataSourcesIntent:
         assert ctx.data_sources is not None
         assert ctx.data_sources[0] == "tushare"
 
-    def test_default_chain_is_free_five(self):
-        """未指定数据源时 ctx.data_sources 为 None；data-engine 默认链 = local,westock,baostock,akshare,websearch"""
+    def test_default_chain_is_free_five(self, monkeypatch):
+        """未指定数据源时 ctx.data_sources 为 None；data-engine 默认链 = local,westock,baostock,akshare,websearch
+
+        环境隔离（OPEN-2026-1008-17）：scripts.config 在**导入时**读环境变量，
+        `DATA_BACKEND=xxx`（且 DATA_BACKENDS 未设）会把默认 5 源链覆盖成单源
+        （data-engine/config.py L115-122 的兼容分支）。宿主环境若残留该变量，
+        本条在未隔离时必红。此前本文件被模块级 heavy 标记挡在默认集外，
+        该环境敏感性从未暴露；收窄标记后它进入默认集，故用 monkeypatch.delenv
+        显式清除（monkeypatch 在用例结束后自动还原，不污染同进程后续用例）。
+        """
+        for var in ("DATA_BACKEND", "DATA_BACKENDS"):
+            monkeypatch.delenv(var, raising=False)
         ctx = self._make_engine().parse_intent("用近3年因子做回测")
         assert ctx.data_sources is None
         # 验证 data-engine 的默认链确实为免费链 5 源（local 置顶）
@@ -464,9 +483,12 @@ class TestAttributionIntent:
 
     契约：
     - 命中 ATTRIBUTION_KEYWORDS → ctx.metadata['report_intent'] == 'attribution'
-    - target_stages 为 ['DATA', 'FACTOR', 'EXECUTION', 'REPORT']（按 STAGE_ORDER 排序）
+    - target_stages 为 ['DATA', 'FACTOR', 'PORTFOLIO', 'EXECUTION', 'REPORT']（按 STAGE_ORDER 排序）
     - 优先级高于策略构建意图：即使输入含 '回测' 等 STRATEGY_KEYWORDS，仍走复盘路径
-    - 跳过 MODEL/BACKTEST/PORTFOLIO 阶段
+    - 跳过 MODEL/BACKTEST 阶段（复盘读既有账本，不重新回测）
+    - **PORTFOLIO 不跳过**：它是 EXECUTION 的硬前置——execution-monitor-engine 读
+      artifacts['PORTFOLIO']，缺失即 0 成交、不写账本，下游归因报告会因
+      NO_FILL_IN_WINDOW 被跳过。跳过 PORTFOLIO = 客户问"做绩效归因"永远拿不到报告。
     """
 
     def _make_engine(self):
@@ -478,7 +500,38 @@ class TestAttributionIntent:
         """'复盘' 触发绩效复盘意图，target_stages 按 STAGE_ORDER 排序"""
         ctx = self._make_engine().parse_intent("复盘")
         assert ctx.metadata["report_intent"] == "attribution"
-        assert ctx.target_stages == ["DATA", "FACTOR", "EXECUTION", "REPORT"]
+        assert ctx.target_stages == ["DATA", "FACTOR", "PORTFOLIO", "EXECUTION", "REPORT"]
+
+    def test_parse_attribution_route_contains_portfolio(self):
+        """复盘路由必须含 PORTFOLIO（EXECUTION 的硬前置），且仍不走回测。
+
+        为何钉「含 PORTFOLIO」而非只钉数组相等：PORTFOLIO 是本路由唯一一个
+        「删掉不会让本测试报错、却会让客户彻底拿不到归因报告」的阶段——
+        数组相等断言在漏掉它时会红，但红的原因看起来像"测试过时"，
+        易被误改成适配新行为。故独立成条并写明原因，防止被顺手删掉。
+
+        为何同时断言不等于策略管线：保住「复盘读既有账本、不重新回测」的
+        原始设计意图——路由若被改成完整 7 阶段，本条即红。
+        """
+        import engine
+
+        ctx = self._make_engine().parse_intent("复盘")
+        assert "PORTFOLIO" in ctx.target_stages, (
+            "复盘路由必须含 PORTFOLIO：EXECUTION 读 artifacts['PORTFOLIO']，"
+            f"缺失即 0 成交 → 归因报告 NO_FILL_IN_WINDOW 跳过。实际={ctx.target_stages}"
+        )
+        # 保住「复盘不走回测」的原始设计意图
+        assert "MODEL" not in ctx.target_stages
+        assert "BACKTEST" not in ctx.target_stages
+        # 与策略构建路由必须是**不同**的路由（防止被改成"直接复用完整管线"）
+        strategy_ctx = self._make_engine().parse_intent("帮我做一个20日反转因子选股回测")
+        assert ctx.target_stages != strategy_ctx.target_stages, (
+            "复盘路由不得与策略构建路由相同——复盘读既有账本，不应重新回测："
+            f"复盘={ctx.target_stages}，策略={strategy_ctx.target_stages}"
+        )
+        # 顺序仍须按 STAGE_ORDER 升序
+        order = [engine.STAGE_ORDER[s] for s in ctx.target_stages]
+        assert order == sorted(order)
 
     def test_parse_attribution_intent_variants(self):
         """多个 ATTRIBUTION_KEYWORDS 关键词均应触发复盘意图"""
@@ -513,7 +566,7 @@ class TestAttributionIntent:
         import engine
 
         ctx = self._make_engine().parse_intent("复盘")
-        assert ctx.target_stages == ["DATA", "FACTOR", "EXECUTION", "REPORT"]
+        assert ctx.target_stages == ["DATA", "FACTOR", "PORTFOLIO", "EXECUTION", "REPORT"]
         # 显式校验顺序与 STAGE_ORDER 一致
         order = [engine.STAGE_ORDER[s] for s in ctx.target_stages]
         assert order == sorted(order)
@@ -549,19 +602,19 @@ class TestIntentTableParametrized:
             ["DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"],
             None,
         ),
-        # ③ 组合优化（parse_intent 阶段识别为完整策略管线；
-        #    report_intent=portfolio 由 REPORT 阶段 reports-engine 插件决定，此处为 None）
+        # ③ 组合优化（parse_intent 阶段识别为完整策略管线 + 设置 report_intent=portfolio，
+        #    使 REPORT 阶段 reports-engine 命中 portfolio_report 而非回退 backtest_report）
         (
-            "优化当前组合，最大回撤控制在15%以内",
+            "做组合优化，最大回撤控制在15%以内",
             ["DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"],
-            None,
+            "portfolio",
         ),
-        # ④ 执行监控（同③：parse_intent 阶段只路由到完整管线，
-        #    report_intent=execution 由 REPORT 阶段插件决定，此处为 None）
+        # ④ 执行监控（parse_intent 阶段识别为完整策略管线 + 设置 report_intent=execution，
+        #    使 REPORT 阶段 reports-engine 命中 execution_report）
         (
             "生成当前执行监控报告，看看账户持仓和成交",
             ["DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"],
-            None,
+            "execution",
         ),
         # ⑤ 个股技术面分析
         (
@@ -582,9 +635,11 @@ class TestIntentTableParametrized:
             None,
         ),
         # ⑧ 绩效归因 / 复盘（最高优先级路径）
+        #    含 PORTFOLIO：它是 EXECUTION 的硬前置，缺失即 0 成交 → 归因报告
+        #    因 NO_FILL_IN_WINDOW 跳过。仍不含 MODEL/BACKTEST（不重新回测）。
         (
             "生成上个月实盘绩效归因报告",
-            ["DATA", "FACTOR", "EXECUTION", "REPORT"],
+            ["DATA", "FACTOR", "PORTFOLIO", "EXECUTION", "REPORT"],
             "attribution",
         ),
         # ⑨ 兜底：无明确意图 → 默认个股分析
@@ -624,6 +679,152 @@ class TestIntentTableParametrized:
         _, expected_stages, _ = self.INTENT_TABLE[idx]
         order = [engine.STAGE_ORDER[s] for s in expected_stages]
         assert order == sorted(order), f"用例 {idx} 的 expected_stages 未按 STAGE_ORDER 排序"
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ============================================================================
+# Part 7: report_intent 路由补齐（OPEN-2026-1008-03）
+# ============================================================================
+
+
+class TestReportIntentRouting:
+    """验证 parse_intent 为「组合优化 / 执行监控」意图补齐 report_intent 路由。
+
+    契约：
+    - 命中 PORTFOLIO_REPORT_KEYWORDS（组合优化/组合再平衡/持仓优化）→ report_intent=portfolio
+    - 命中 EXECUTION_REPORT_KEYWORDS（执行监控/交易执行监控）→ report_intent=execution
+    - attribution（绩效复盘，最高优先级）优先于 portfolio/execution
+    - 与 strategy_required 正交：组合优化/执行监控仍走完整策略管线（"组合"/"执行" ∈ STRATEGY_KEYWORDS）
+    - 普通分析句（技术面/基本面）不设专项 report_intent
+    - 单字「组合」误匹配防护：「投资组合分析」不应触发 portfolio 路由
+    """
+
+    def _make_engine(self):
+        import engine
+
+        return engine.MasterEngine()
+
+    def test_portfolio_intent(self):
+        """'组合优化' → report_intent=portfolio，且走完整策略管线。"""
+        ctx = self._make_engine().parse_intent("做组合优化和风控")
+        assert ctx.metadata.get("report_intent") == "portfolio"
+        assert ctx.metadata["strategy_required"] is True
+        assert "PORTFOLIO" in ctx.target_stages
+        assert "EXECUTION" in ctx.target_stages
+
+    def test_execution_intent(self):
+        """'执行监控' → report_intent=execution，且走完整策略管线。"""
+        ctx = self._make_engine().parse_intent("生成当前执行监控报告，看看账户持仓和成交")
+        assert ctx.metadata.get("report_intent") == "execution"
+        assert ctx.metadata["strategy_required"] is True
+        assert "EXECUTION" in ctx.target_stages
+
+    def test_portfolio_keyword_helper_direct(self):
+        """_is_portfolio_report_intent 直接按完整短语判定。"""
+        import engine
+
+        eng = engine.MasterEngine()
+        for kw in ("组合优化", "组合再平衡", "持仓优化"):
+            assert eng._is_portfolio_report_intent(kw) is True, f"应命中短语: {kw}"
+        # 单字「组合」不应触发（防止「投资组合分析」误路由）
+        assert eng._is_portfolio_report_intent("投资组合分析") is False
+        assert eng._is_portfolio_report_intent("今天天气真好") is False
+
+    def test_execution_keyword_helper_direct(self):
+        """_is_execution_report_intent 直接按完整短语判定。"""
+        import engine
+
+        eng = engine.MasterEngine()
+        for kw in ("执行监控", "交易执行监控"):
+            assert eng._is_execution_report_intent(kw) is True, f"应命中短语: {kw}"
+        assert eng._is_execution_report_intent("今天天气真好") is False
+
+    def test_attribution_priority_over_report_intent(self):
+        """attribution 优先级最高：即使同时含组合优化/执行监控短语，仍走 attribution。"""
+        ctx = self._make_engine().parse_intent("做绩效归因复盘，看看组合优化效果")
+        assert ctx.metadata.get("report_intent") == "attribution"
+        assert "MODEL" not in ctx.target_stages
+        assert "BACKTEST" not in ctx.target_stages
+
+    def test_single_char_combo_no_false_portfolio(self):
+        """单字「组合」误匹配防护：'投资组合分析' 不应触发 portfolio 路由。"""
+        ctx = self._make_engine().parse_intent("分析投资组合的行业分布")
+        assert ctx.metadata.get("report_intent") != "portfolio"
+
+    def test_normal_analysis_no_report_intent(self):
+        """普通分析句（技术面/基本面）不设专项 report_intent。"""
+        for text in ["分析比亚迪技术面", "看看这只股的估值", "今天天气真好"]:
+            ctx = self._make_engine().parse_intent(text)
+            assert ctx.metadata.get("report_intent") not in ("portfolio", "execution", "attribution"), (
+                f"'{text}' 不应设置专项 report_intent，实际={ctx.metadata.get('report_intent')}"
+            )
+
+
+# ============================================================================
+# Part 8: 因子/IC 分析意图路由（OPEN-2026-1008-09）
+# ============================================================================
+
+
+class TestFactorIntentRouting:
+    """验证 parse_intent 为「因子/IC 分析」意图注入 report_intent=factor。
+
+    契约（OPEN-2026-1008-09）：
+    - 命中 FACTOR_REPORT_KEYWORDS（ic分析/的ic/因子分析/因子ic 等锚定短语）→
+      report_intent=factor，且 report_template 退位为 "factor"（非三值，
+      防 reports-engine 显式模板分支以 both 个股报告遮蔽因子路由——
+      缺陷主体：因子报告被渲染成个股技术+基本面报告冒充）
+    - 仍走分析路径 DATA → FACTOR → REPORT（不进完整策略管线）
+    - 策略句（"用 X 因子做回测"）不含锚定短语 → 不误路由（BACKTEST 产物优先不变）
+    - 裸 "ic" 两字母子串不触发（防 music 等英文词内误命中）
+    - 批次B（OPEN-2026-1008-03）既有路由行为不回退（attribution/factor/portfolio/execution 优先级链）
+    """
+
+    def _make_engine(self):
+        import engine
+
+        return engine.MasterEngine()
+
+    def test_user_reported_ic_intent(self):
+        """用户实证例句（台账 OPEN-2026-1008-09）：'计算 20 日反转因子并做 IC 分析' → factor 路由。"""
+        ctx = self._make_engine().parse_intent("计算 20 日反转因子并做 IC 分析")
+        assert ctx.metadata.get("report_intent") == "factor"
+        assert ctx.metadata.get("report_template") == "factor", (
+            "模板须退位为非三值 'factor'，否则 reports-engine 显式模板分支以 both 个股报告遮蔽因子路由"
+        )
+        assert ctx.metadata["strategy_required"] is False
+        assert ctx.target_stages == ["DATA", "FACTOR", "REPORT"]
+
+    def test_factor_intent_variants(self):
+        """变体短语均命中 factor 路由且模板退位。"""
+        eng = self._make_engine()
+        for text in ["做一下因子分析", "算一下贵州茅台的IC", "因子IC检验，看看哪些因子有效"]:
+            ctx = eng.parse_intent(text)
+            assert ctx.metadata.get("report_intent") == "factor", f"'{text}' 应路由 factor"
+            assert ctx.metadata.get("report_template") == "factor", f"'{text}' 模板应退位为 factor"
+
+    def test_bare_ic_substring_no_false_positive(self):
+        """裸 'ic' 词内子串不触发（music 等英文词误命中防护）。"""
+        ctx = self._make_engine().parse_intent("听听 music 放松一下")
+        assert ctx.metadata.get("report_intent") != "factor"
+
+    def test_strategy_intent_with_factor_word_not_misrouted(self):
+        """策略句含'因子'但不命中锚定短语 → 不误路由 factor（仍走完整管线）。"""
+        ctx = self._make_engine().parse_intent("用动量因子做行业轮动回测")
+        assert ctx.metadata.get("report_intent") != "factor"
+        assert ctx.metadata["strategy_required"] is True
+
+    def test_batch_b_priority_chain_not_regressed(self):
+        """批次B（OPEN-2026-1008-03）优先级链不回退：attribution > factor > portfolio > execution。"""
+        eng = self._make_engine()
+        ctx = eng.parse_intent("做组合优化，最大回撤控制在15%以内")
+        assert ctx.metadata.get("report_intent") == "portfolio"
+        ctx = eng.parse_intent("生成当前执行监控报告，看看账户持仓和成交")
+        assert ctx.metadata.get("report_intent") == "execution"
+        ctx = eng.parse_intent("做绩效归因复盘，看看组合优化效果")
+        assert ctx.metadata.get("report_intent") == "attribution"
 
 
 if __name__ == "__main__":

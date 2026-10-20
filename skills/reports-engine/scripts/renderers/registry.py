@@ -3,7 +3,10 @@
 每种 render_as 类型对应一个渲染函数，从 factor_data 中提取因子值并生成 HTML 片段。
 模板引擎通过 RENDERERS 字典按 render_as 类型查找对应渲染器。
 """
-from typing import Dict, Any, Callable, Optional
+
+from __future__ import annotations
+
+from typing import Dict, Any, Callable
 import pandas as pd
 
 from .metric_grid import render_metric_grid
@@ -32,7 +35,7 @@ RENDERERS: Dict[str, Callable] = {
 }
 
 
-def get_renderer(render_as: str) -> Optional[Callable]:
+def get_renderer(render_as: str) -> Callable | None:
     """根据 render_as 类型获取渲染器"""
     return RENDERERS.get(render_as)
 
@@ -64,10 +67,10 @@ def render_factor_group(
 
     # 提取该股票的因子数据（取最新行）
     stock_factors = factor_data
-    if 'code' in factor_data.columns and stock_code:
-        stock_factors = factor_data[factor_data['code'] == stock_code]
-    if 'date' in stock_factors.columns and len(stock_factors) > 0:
-        stock_factors = stock_factors.sort_values('date').iloc[-1:]
+    if "code" in factor_data.columns and stock_code:
+        stock_factors = factor_data[factor_data["code"] == stock_code]
+    if "date" in stock_factors.columns and len(stock_factors) > 0:
+        stock_factors = stock_factors.sort_values("date").iloc[-1:]
 
     # 只保留配置中指定的因子列
     available_factors = [f for f in factors if f in stock_factors.columns]

@@ -5,6 +5,7 @@
 - calc_ic_stats 对 IC 序列的统计量（ic_mean/ic_std/ic_ir/ic_positive_ratio/ic_t_stat）
 - 空数据 / 缺失列 / 样本不足 等边界场景
 """
+
 from __future__ import annotations
 
 import os
@@ -23,8 +24,7 @@ FACTOR_ENGINE_DIR = os.path.join(ROOT, "skills", "factor-engine")
 
 def _load_ic_analysis_v2():
     """加载 factor-engine/scripts/optimizations/ic_analysis_v2.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -33,7 +33,8 @@ def _load_ic_analysis_v2():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -68,12 +69,14 @@ def _make_factor_data(n_days=20, n_stocks=15, seed=42):
     rows = []
     for d in dates:
         for c in codes:
-            rows.append({
-                "date": d,
-                "code": c,
-                "factor_value": rng.normal(0, 1),
-                "forward_return": rng.normal(0, 0.02),
-            })
+            rows.append(
+                {
+                    "date": d,
+                    "code": c,
+                    "factor_value": rng.normal(0, 1),
+                    "forward_return": rng.normal(0, 0.02),
+                }
+            )
     return pd.DataFrame(rows)
 
 

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """兜底插件 — 渲染器（自包含）。
 
 在无任何插件命中（无显式意图/产物）时承担默认个股报告。
@@ -58,17 +57,48 @@ def _detect_template_choice(ctx) -> str:
     if intent in ("technical", "fundamental", "both"):
         return intent
 
-    text = (meta.get("user_intent") or meta.get("user_query")
-            or getattr(ctx, "user_intent", "") or "").lower()
+    text = (meta.get("user_intent") or meta.get("user_query") or getattr(ctx, "user_intent", "") or "").lower()
     tech_keywords = [
-        "技术面", "技术分析", "k线", "k 线", "趋势", "支撑", "阻力",
-        "形态", "macd", "rsi", "kdj", "boll", "均线", "量价", "资金流",
-        "龙虎榜", "涨跌停", "北向",
+        "技术面",
+        "技术分析",
+        "k线",
+        "k 线",
+        "趋势",
+        "支撑",
+        "阻力",
+        "形态",
+        "macd",
+        "rsi",
+        "kdj",
+        "boll",
+        "均线",
+        "量价",
+        "资金流",
+        "龙虎榜",
+        "涨跌停",
+        "北向",
     ]
     fund_keywords = [
-        "基本面", "财务", "估值", "roe", "毛利率", "净利率", "营收",
-        "利润", "pe", "pb", "ps", "股东", "分红", "股息", "现金流",
-        "资产负债", "成长性", "盈利能力", "解禁", "回购",
+        "基本面",
+        "财务",
+        "估值",
+        "roe",
+        "毛利率",
+        "净利率",
+        "营收",
+        "利润",
+        "pe",
+        "pb",
+        "ps",
+        "股东",
+        "分红",
+        "股息",
+        "现金流",
+        "资产负债",
+        "成长性",
+        "盈利能力",
+        "解禁",
+        "回购",
     ]
     tech_hits = sum(1 for kw in tech_keywords if kw in text)
     fund_hits = sum(1 for kw in fund_keywords if kw in text)
@@ -119,6 +149,7 @@ def _update_portal(html_path: str, report_type: str, title: str, ctx) -> None:
     """更新报告门户（不阻断）。"""
     try:
         from scripts.report_portal import upsert_report, generate_portal
+
         _report_dir = os.path.dirname(html_path)
         upsert_report(
             report_dir=_report_dir,
@@ -187,6 +218,7 @@ def render(data: Dict[str, Any], ctx, output_path: str) -> str:
     if llm_prompts:
         try:
             from scripts.llm_client import generate_analysis, is_available
+
             if is_available():
                 logger.info("开始调用 LLM 生成深度解读...")
                 for analyst_type, prompt_data in llm_prompts.items():
@@ -233,9 +265,8 @@ def render(data: Dict[str, Any], ctx, output_path: str) -> str:
     # 若插件框架传入的 output_path 与主报告文件名不同，则同步一份副本（兼容框架代写）
     if output_path and os.path.basename(output_path) != os.path.basename(primary):
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        with open(primary, "r", encoding="utf-8") as _src, \
-                open(output_path, "w", encoding="utf-8") as _dst:
+        with open(primary, encoding="utf-8") as _src, open(output_path, "w", encoding="utf-8") as _dst:
             _dst.write(_src.read())
 
-    with open(primary, "r", encoding="utf-8") as f:
+    with open(primary, encoding="utf-8") as f:
         return f.read()

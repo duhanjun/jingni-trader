@@ -6,6 +6,7 @@
 
 按日期截面处理（每个交易日独立去极值），保持时序无偏。
 """
+
 from __future__ import annotations
 
 import logging
@@ -61,8 +62,18 @@ class WinsorizeProcessor(Processor):
     def _infer_factor_names(self, df: pd.DataFrame) -> List[str]:
         if self.factor_names:
             return [f for f in self.factor_names if f in df.columns]
-        exclude = {"code", "date", "industry", "estimated_mv", "money_flow_raw",
-                   "ret_1d", "ret_5d", "ret_20d", "ret_60d", "turnover_5d"}
+        exclude = {
+            "code",
+            "date",
+            "industry",
+            "estimated_mv",
+            "money_flow_raw",
+            "ret_1d",
+            "ret_5d",
+            "ret_20d",
+            "ret_60d",
+            "turnover_5d",
+        }
         return [c for c in df.columns if c not in exclude]
 
     def __call__(self, df: pd.DataFrame, ctx: ProcessContext) -> pd.DataFrame:
@@ -82,13 +93,13 @@ class WinsorizeProcessor(Processor):
             result = self._winsorize_quantile(result, factors)
 
         logger.info(
-            f"WinsorizeProcessor: 完成 {len(factors)} 个因子去极值 "
-            f"(method={self.method}, threshold={self.threshold})"
+            f"WinsorizeProcessor: 完成 {len(factors)} 个因子去极值 (method={self.method}, threshold={self.threshold})"
         )
         return result
 
     def _winsorize_mad(self, df: pd.DataFrame, factors: List[str]) -> pd.DataFrame:
         """MAD 法：每个截面内 median ± threshold × MAD 截断"""
+
         def _clip_section(s: pd.Series) -> pd.Series:
             median = s.median()
             mad = (s - median).abs().median()

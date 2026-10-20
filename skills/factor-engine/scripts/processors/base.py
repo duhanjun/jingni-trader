@@ -15,13 +15,14 @@
 --------
 - ``ProcessorRequirementError``: 依赖字段缺失时抛出，由 Chain 捕获决定是否中断
 """
+
 from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List
 
 import pandas as pd
 
@@ -69,15 +70,15 @@ class ProcessContext:
         自由扩展字段（任意工序可读写）
     """
 
-    industry_df: Optional[pd.DataFrame] = None
-    recorder: Optional["ExperimentRecorder"] = None
+    industry_df: pd.DataFrame | None = None
+    recorder: ExperimentRecorder | None = None
     ic_results: Dict[str, Any] = field(default_factory=dict)
     selected_factors: List[str] = field(default_factory=list)
-    forward_returns: Optional[pd.DataFrame] = None
+    forward_returns: pd.DataFrame | None = None
     factor_names: List[str] = field(default_factory=list)
     task_id: str = ""
-    work_dir: Optional[Path] = None
-    backend: Optional[str] = None
+    work_dir: Path | None = None
+    backend: str | None = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -137,9 +138,7 @@ class Processor(ABC):
         """
         missing = [c for c in self.requires if c not in df.columns]
         if missing:
-            raise ProcessorRequirementError(
-                f"{self.name} 依赖的列缺失: {missing}；当前 df 列: {list(df.columns)}"
-            )
+            raise ProcessorRequirementError(f"{self.name} 依赖的列缺失: {missing}；当前 df 列: {list(df.columns)}")
 
     def __repr__(self) -> str:
         params_str = ", ".join(f"{k}={v!r}" for k, v in self.params.items())

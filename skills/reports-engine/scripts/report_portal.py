@@ -36,13 +36,16 @@ manifest.json 结构示例：
   ]
 }
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from scripts.simulation_only_mark import inject_simulation_only_meta as _inject_simulation_only
 
 logger = logging.getLogger("report-portal")
 
@@ -71,7 +74,7 @@ def _load_manifest(report_dir: str) -> Dict[str, Any]:
     if not os.path.exists(manifest_path):
         return {"task_id": "", "generated_at": "", "reports": []}
     try:
-        with open(manifest_path, "r", encoding="utf-8") as f:
+        with open(manifest_path, encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
         logger.warning(f"读取 manifest.json 失败，重建: {e}")
@@ -92,10 +95,10 @@ def upsert_report(
     report_dir: str,
     report_type: str,
     file_path: str,
-    title: Optional[str] = None,
+    title: str | None = None,
     task_id: str = "",
     live: bool = False,
-    metadata: Optional[Dict[str, Any]] = None,
+    metadata: Dict[str, Any] | None = None,
     **extra: Any,
 ) -> str:
     """新增/更新一份报告记录到 manifest.json。
@@ -143,11 +146,52 @@ def upsert_report(
     record.update(extra)
 
     # 按 type + file 去重（同类型不同文件可共存，如 technical + fundamental）
-    reports = [r for r in manifest.get("reports", [])
-               if not (r.get("type") == report_type and r.get("file") == rel_file)]
+    reports = [
+        r for r in manifest.get("reports", []) if not (r.get("type") == report_type and r.get("file") == rel_file)
+    ]
     reports.append(record)
     manifest["reports"] = reports
 
+    return _save_manifest(report_dir, manifest)
+
+
+def mark_report_skipped(
+    report_dir: str,
+    report_type: str,
+    reason: str = "",
+    message: str = "",
+) -> str:
+    """把 manifest 中已有的同类型报告记录标记为「本轮已跳过」（W3 契约）。
+
+    为什么必须留痕（P0 根治，2026-08-31）：
+        归因报告被跳过时**零产物**。若 manifest 里躺着上一轮的
+        `type=="attribution"` 记录而不做任何标记，门户会继续展示那一份
+        **上一轮的**归因报告——用户看到的是"刷新成功了"，实际本轮根本没产出，
+        且数字来自历史成交。这是"不报错的静默错误"，与本次治理的 P0 同源。
+
+    语义边界（与 `upsert_report` 互补，不做同一件事）：
+        · `upsert_report` = 「有新产物，登记/更新它」；
+        · `mark_report_skipped` = 「本轮无产物，把旧记录标成已跳过」——
+          **不新增空记录**（无同类型记录时直接返回，门户保持原样），
+          也**不删除**旧记录（删了会让门户凭空少一份报告，同属误导）。
+
+    幂等：重复调用只刷新标记，不产生副作用累积。
+    """
+    manifest = _load_manifest(report_dir)
+    for record in manifest.get("reports", []):
+        if record.get("type") == report_type:
+            meta = record.get("metadata")
+            if not isinstance(meta, dict):
+                meta = {}
+            meta.update(
+                {
+                    "skipped": True,
+                    "skip_reason": reason,
+                    "skip_message": message,
+                    "skipped_at": datetime.now().isoformat(),
+                }
+            )
+            record["metadata"] = meta
     return _save_manifest(report_dir, manifest)
 
 
@@ -164,31 +208,34 @@ def build_portal_html(manifest: Dict[str, Any], report_dir: str) -> str:
         manifest: manifest.json 解析后的 dict
         report_dir: 报告目录（用于判断 snapshot.js 是否存在）
     """
-    task_id = manifest.get("task_id", "")
+    manifest.get("task_id", "")
     generated_at = manifest.get("generated_at", "")
     reports = manifest.get("reports", [])
 
     # 读取惊泥科技 Logo SVG 内容，内嵌到导航栏（避免 file:// 跨目录引用问题）
-    logo_svg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "templates", "assets", "jingni_logo.svg")
+    logo_svg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "assets", "jingni_logo.svg")
     logo_svg = ""
     try:
-        with open(logo_svg_path, "r", encoding="utf-8") as f:
+        with open(logo_svg_path, encoding="utf-8") as f:
             logo_svg = f.read()
         # 内嵌到 HTML 时必须去掉 XML 声明和 DOCTYPE，否则浏览器无法渲染 SVG
         import re as _re
-        logo_svg = _re.sub(r'<\?xml.*?\?>', '', logo_svg, flags=_re.DOTALL)
-        logo_svg = _re.sub(r'<!DOCTYPE[^>]*>', '', logo_svg, flags=_re.DOTALL)
+
+        logo_svg = _re.sub(r"<\?xml.*?\?>", "", logo_svg, flags=_re.DOTALL)
+        logo_svg = _re.sub(r"<!DOCTYPE[^>]*>", "", logo_svg, flags=_re.DOTALL)
         logo_svg = logo_svg.strip()
         # 必须添加 viewBox 属性，否则 CSS 缩放时 SVG 内部坐标系无法映射，内容不可见
         # 同时移除原始 width/height 属性，交由 CSS 控制
-        if 'viewBox' not in logo_svg:
+        if "viewBox" not in logo_svg:
             logo_svg = _re.sub(
-                r'<svg([^>]*)>',
-                lambda m: '<svg' + m.group(1).replace(
-                    'width="1101px"', '').replace(
-                    'height="1101px"', '') + ' viewBox="0 0 1101 1101">',
-                logo_svg, count=1
+                r"<svg([^>]*)>",
+                lambda m: (
+                    "<svg"
+                    + m.group(1).replace('width="1101px"', "").replace('height="1101px"', "")
+                    + ' viewBox="0 0 1101 1101">'
+                ),
+                logo_svg,
+                count=1,
             )
     except Exception as e:
         logger.warning(f"读取 Logo SVG 失败: {e}")
@@ -214,6 +261,8 @@ def build_portal_html(manifest: Dict[str, Any], report_dir: str) -> str:
 
     # 生成导航按钮（不带图标）
     nav_buttons = []
+    # W3 REVISE：收集被跳过的报告标题，供正文顶部横幅消费（见 skip_banner_html）
+    skipped_titles: List[str] = []
     for idx, r in enumerate(sorted_reports):
         rtype = r.get("type", "")
         config = REPORT_TYPE_CONFIG.get(rtype, {"label": rtype, "icon": "📄", "default_title": rtype})
@@ -228,13 +277,51 @@ def build_portal_html(manifest: Dict[str, Any], report_dir: str) -> str:
             live_dot = '<span class="live-dot" data-snapshot="' + snapshot_file + '"></span>'
             live_attrs = ' data-live="true"'
 
+        # ── W3 REVISE：门户必须**消费** metadata.skipped ──────────────────
+        # 只写 manifest 不改 HTML 等于"标记了但没人看"：index.html 照常把上一轮的
+        # 归因报告塞进 iframe、标题正常、无任何提示，用户每天 15:00 看到旧数却
+        # 以为本轮刷新成功——**P0 的用户可见症状在此闭环**，而不是在 manifest 里。
+        _rmeta = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+        is_skipped = bool(_rmeta.get("skipped"))
+        skip_badge = ""
+        skip_cls = ""
+        skip_hint = ""
+        if is_skipped:
+            skip_badge = '<span class="skip-badge">⏸ 跳过（窗口内无成交）</span>'
+            skip_cls = " skipped"
+            skip_hint = "（本轮跳过：窗口内无成交，展示的是上一轮产物）"
+            skipped_titles.append(title)
+
+        # ── W7（§4 表格第 4 条）：角标**二值化** ──────────────────────────────
+        # 新口径下「出了报告但本轮无新增」是**常态**（账户确实没变），
+        # 若沿用「本轮跳过（无新数据）」文案，用户会误以为没出报告（P0 复发形态）。
+        # 二值：
+        #   · 真 skip → ⏸ 跳过（窗口内无成交）（上方）
+        #   · 出了报告但本轮新增 0 → 「本轮无新成交」（**中性**，非跳过态、非告警色）
+        # 判定取 manifest 里的 new_fills；取不到（老产物）→ 不渲染该角标（不猜值）。
+        _new_fills = _rmeta.get("new_fills")
+        if not is_skipped and isinstance(_new_fills, int) and _new_fills == 0:
+            skip_badge = '<span class="no-fill-badge">本轮无新成交</span>'
+            skip_hint = "（本轮无新成交：账户未发生新交易，下列为账户全量累计表现）"
+
+        # ── W7（§3.2 规则 2）：首页卡片**口径标签** ───────────────────────────
+        # 口径不能只写在报告正文小字里——首页就该看得见这是全量还是切片。
+        _scope = str(_rmeta.get("attribution_scope") or "")
+        if _scope == "run":
+            _rid = str(_rmeta.get("run_id") or "")
+            skip_badge += (
+                f'<span class="scope-badge" title="归因口径：本轮切片">本轮切片{(" · " + _rid) if _rid else ""}</span>'
+            )
+        elif _scope == "account":
+            skip_badge += '<span class="scope-badge" title="归因口径：账户全量累计">账户全量</span>'
+
         active_cls = " active" if idx == 0 else ""
         nav_buttons.append(
-            f'<button class="nav-btn{active_cls}" data-src="{file_rel}"{live_attrs}'
-            f' onclick="switchReport(this)" title="{title}">'
+            f'<button class="nav-btn{skip_cls}{active_cls}" data-src="{file_rel}"{live_attrs}'
+            f' onclick="switchReport(this)" title="{title}{skip_hint}">'
             f'<span class="nav-label">{title}</span>'
-            f'{live_dot}'
-            f'</button>'
+            f"{live_dot}{skip_badge}"
+            f"</button>"
         )
 
     nav_buttons_str = "\n".join(nav_buttons) if nav_buttons else ""
@@ -242,25 +329,47 @@ def build_portal_html(manifest: Dict[str, Any], report_dir: str) -> str:
     first_src = sorted_reports[0].get("file", "") if has_reports else ""
 
     # 空状态 HTML
-    empty_html = "" if has_reports else (
-        '<div class="empty-state">'
-        '<div class="empty-icon">📋</div>'
-        '<div class="empty-text">暂无报告</div>'
-        '<div class="empty-hint">运行投研流程后将自动生成报告</div>'
-        '</div>'
+    empty_html = (
+        ""
+        if has_reports
+        else (
+            '<div class="empty-state">'
+            '<div class="empty-icon">📋</div>'
+            '<div class="empty-text">暂无报告</div>'
+            '<div class="empty-hint">个股分析报告见 archives/ 目录（按时间戳最新一份）</div>'
+            "</div>"
+        )
     )
 
     # iframe 仅在有报告时显示
-    iframe_html = (
-        f'<iframe id="report-frame" src="{first_src}" frameborder="0"></iframe>'
-        if has_reports else ""
-    )
+    iframe_html = f'<iframe id="report-frame" src="{first_src}" frameborder="0"></iframe>' if has_reports else ""
 
-    return f"""<!DOCTYPE html>
+    # ── W3 REVISE：跳过横幅 ───────────────────────────────────────────────
+    # 只在按钮上加角标**不够**：iframe 里渲染的仍是上一轮产物，用户点进去看到的是
+    # 一份完整的「绩效归因报告」，角标在导航栏上、与正文不在同一视觉区域。
+    # 故在正文顶部再落一条横幅，把「这份不是本轮刷新的」直接写在报告上方。
+    skip_banner_html = ""
+    if skipped_titles:
+        _names = "、".join(skipped_titles)
+        skip_banner_html = (
+            '<div class="skip-banner">'
+            '<span class="skip-banner-icon">⏸</span>'
+            # W7（§4 表格第 4 条）：角标已改，横幅此前仍是旧文案「本轮跳过（无新数据）」，
+            # 属「只改了一半」。且 skip 亦可由判据③ degraded=True 触发——
+            # 那时并非「无成交」，写「本轮无成交」与事实不符。
+            f"<span>跳过（窗口内无成交）：{_names}。"
+            "本次未产出新报告（窗口内无成交，或本轮数据不可信），"
+            "下方展示的是<strong>上一轮产物</strong>，"
+            "<strong>不代表本轮绩效</strong>。</span>"
+            "</div>"
+        )
+
+    return _inject_simulation_only(f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="simulation_only" content="true">
 <title>JingniTrader</title>
 <style>
 /* ═══ 惊泥科技配色卡 ═══
@@ -313,6 +422,47 @@ body {{
     flex: 1; overflow-x: auto; overflow-y: hidden;
 }}
 .nav-buttons::-webkit-scrollbar {{ height: 0; }}
+
+/* ── W3：skip 态样式（消费 manifest 的 metadata.skipped）───────────────
+   只写 manifest 不改 HTML 属「标记了但没人看」：用户点进 iframe 看到的仍是
+   上一轮产物。故此处让该态在导航按钮与正文顶部两处**都可见**。
+   注：CSS 注释内**禁止**出现用户可见文案字样——那会让「按文案判渲染」的
+   断言假绿（文本层命中 CSS 注释而非真实元素）。 */
+.nav-btn.skipped {{ opacity: 0.75; }}
+.nav-btn.skipped .nav-label {{
+    text-decoration: line-through;
+    text-decoration-color: rgba(255, 255, 255, 0.6);
+}}
+.skip-badge {{
+    display: inline-flex; align-items: center; flex-shrink: 0;
+    padding: 1px 6px; border-radius: 8px;
+    background: rgba(255, 255, 255, 0.16); color: #ffd166;
+    font-size: 11px; line-height: 1.6; white-space: nowrap;
+}}
+.skip-banner {{
+    flex-shrink: 0; display: flex; align-items: flex-start; gap: 8px;
+    padding: 10px 16px; background: #fff7e6;
+    border-bottom: 1px solid #ffd591; color: #874d00;
+    font-size: 13px; line-height: 1.6;
+}}
+/* ── W7：角标二值化 + 口径标签 ────────────────────────────────────────
+   「本轮无新成交」是**事实陈述**不是错误：0 成交的账户确实没变，用告警色
+   （黄/红）会让投顾第一反应是"系统坏了"（§2.3 硬要求 1），故走中性灰蓝。
+   口径标签（账户全量 / 本轮切片）常驻首页卡片，口径不只写在报告正文小字里。 */
+.no-fill-badge, .scope-badge {{
+    display: inline-flex; align-items: center; flex-shrink: 0;
+    padding: 1px 6px; border-radius: 8px;
+    font-size: 11px; line-height: 1.6; white-space: nowrap;
+}}
+.no-fill-badge {{
+    margin-left: 4px;
+    background: rgba(227, 235, 245, 0.9); color: #2f3b47;
+}}
+.scope-badge {{
+    margin-left: 4px;
+    background: rgba(74, 101, 114, 0.9); color: #fff;
+}}
+.skip-banner-icon {{ font-size: 15px; line-height: 1.5; }}
 
 /* ── 汉堡菜单按钮（窄屏显示，默认隐藏） ── */
 .nav-hamburger {{
@@ -445,10 +595,10 @@ body {{
     <button class="nav-hamburger" id="navHamburger" onclick="toggleMenu()" aria-label="菜单">
         <span></span><span></span><span></span>
     </button>
-    <div class="nav-time">生成于 {generated_at[:19] if generated_at else '-'}</div>
+    <div class="nav-time">生成于 {generated_at[:19] if generated_at else "-"}</div>
 </div>
 <div class="content">
-{empty_html}{iframe_html}
+{skip_banner_html}{empty_html}{iframe_html}
 </div>
 <footer class="portal-footer">
     <div class="footer-copyright">© 2026 JingniTrader · 惊泥科技</div>
@@ -528,7 +678,7 @@ document.addEventListener('click', function(e) {{
 }})();
 </script>
 </body>
-</html>"""
+</html>""")
 
 
 def generate_portal(report_dir: str) -> str:
@@ -542,6 +692,33 @@ def generate_portal(report_dir: str) -> str:
     """
     manifest = _load_manifest(report_dir)
     html = build_portal_html(manifest, report_dir)
+
+    # ── 方案 C：策略披露标注注入（2026-08-29 生产侧根治，下沉到最终写盘处）──
+    # 为何在此处：本函数是 `index.html`（门户页）的**唯一最终写盘点**，
+    # 且它**从未经由 `_run_plugin`**（门户页不是插件产物），
+    # 故此前 index.html 永远不带标注——实测 08-29 17:32 批次确认。
+    # 下沉原则：**注入点必须是最后一次写盘**，否则会被后续重写冲掉
+    # （technical/fundamental 即因 `inject_deep_analysis` 后处理重写而丢失标注）。
+    # 幂等：`inject_strategy_disclosure_file` 对已含标注的文件原样返回 True。
+    # 失败语义：不阻断门户生成，仅记 warning，由门禁兜底拦截。
+    try:
+        from scripts.strategy_disclosure import (
+            disclosure_from_reports,
+            inject_strategy_disclosure_html,
+        )
+
+        # F-1（2026-08-31）：不得用 `build_disclosure()` 无参缺省值——
+        # 那会落 label="" / actual=unknown → match=False → 门户页**恒亮红块**，
+        # 而同批 7 份报告实测均为 rule_ma/rule_ma/true，属对外披露自相矛盾，
+        # 且告警恒亮等于告警可信度清零（CEO 2026-08-31 裁定）。
+        # 改为从 manifest 里各份报告**聚合真值**：全部一致 → 用该值（无可见块）；
+        # 否则退化为 unknown 并用门户专用文案渲染可见块（不误导为单报告问题）。
+        report_paths = [
+            os.path.join(report_dir, r.get("file")) for r in (manifest.get("reports") or []) if r.get("file")
+        ]
+        html = inject_strategy_disclosure_html(html, disclosure_from_reports(report_paths), is_portal=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"门户页策略披露标注注入失败（不阻断）: {exc}")
 
     index_path = os.path.join(report_dir, "index.html")
     tmp_path = index_path + ".tmp"

@@ -13,13 +13,14 @@
 - compute_equal_weight_metrics: 等权基准指标（F-P2-3）
 - compute_industry_weights: 行业权重聚合（F-P2-2）
 """
+
 from __future__ import annotations
 
 import importlib.util as ilu
 import logging
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict
 
 import numpy as np
 import pandas as pd
@@ -31,7 +32,7 @@ PORTFOLIO_ENGINE_DIR = os.path.join(ROOT, "skills", "portfolio-risk-engine")
 PORTFOLIO_ENGINE_PATH = os.path.join(PORTFOLIO_ENGINE_DIR, "engine.py")
 
 
-def load_returns_from_data(data_path: Optional[str]) -> pd.DataFrame:
+def load_returns_from_data(data_path: str | None) -> pd.DataFrame:
     """从 DATA 产物加载收益率 DataFrame。
 
     DATA 产物为 parquet，含 date/code/close 列。
@@ -67,14 +68,13 @@ def _load_portfolio_optimizer():
     try:
         # 保存当前 scripts 缓存状态
         saved_scripts = {
-            k: sys.modules.get(k)
-            for k in list(sys.modules.keys())
-            if k == "scripts" or k.startswith("scripts.")
+            k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")
         }
 
         # 临时把 portfolio-risk-engine 目录加入 sys.path
-        if PORTFOLIO_ENGINE_DIR not in sys.path:
-            sys.path.insert(0, PORTFOLIO_ENGINE_DIR)
+        while PORTFOLIO_ENGINE_DIR in sys.path:
+            sys.path.remove(PORTFOLIO_ENGINE_DIR)
+        sys.path.insert(0, PORTFOLIO_ENGINE_DIR)  # 先移除再置顶（syspath.shadowing 门禁处方：只判存在不保证优先）
 
         spec = ilu.spec_from_file_location("_portfolio_optimizer_proxy", PORTFOLIO_ENGINE_PATH)
         mod = ilu.module_from_spec(spec)
@@ -132,7 +132,7 @@ def compute_risk_contributions(
         return pd.Series(dtype=float)
 
     # 对齐权重与协方差矩阵
-    codes = [c for c in weights.keys() if c in cov_matrix.index]
+    codes = [c for c in weights if c in cov_matrix.index]
     if not codes:
         return pd.Series(dtype=float)
 
@@ -154,10 +154,7 @@ def compute_risk_contributions(
 
     # 归一化为占比
     total_rc = rc.sum()
-    if total_rc > 0:
-        rc_pct = rc / total_rc
-    else:
-        rc_pct = np.ones(len(codes)) / len(codes)
+    rc_pct = rc / total_rc if total_rc > 0 else np.ones(len(codes)) / len(codes)
 
     return pd.Series(rc_pct, index=codes)
 
@@ -188,7 +185,6 @@ def compute_efficient_frontier_points(
 
             # 采样：在 min_variance 和 max_sharpe 之间插值目标收益
             from pypfopt import EfficientFrontier
-            from pypfopt import risk_models
 
             min_var_ef = EfficientFrontier(expected_rets, cov_matrix)
             min_var_ef.min_volatility()
@@ -227,7 +223,14 @@ def compute_efficient_frontier_points(
             points.append({"volatility": cur_vol, "return": cur_ret, "sharpe": cur_sharpe, "label": "当前组合"})
 
             # 最大 Sharpe / 最小方差标记
-            points.append({"volatility": max_sharpe_vol, "return": max_sharpe_ret, "sharpe": max_sharpe_ret / max_sharpe_vol, "label": "最大Sharpe"})
+            points.append(
+                {
+                    "volatility": max_sharpe_vol,
+                    "return": max_sharpe_ret,
+                    "sharpe": max_sharpe_ret / max_sharpe_vol,
+                    "label": "最大Sharpe",
+                }
+            )
             points.append({"volatility": min_vol, "return": min_ret, "sharpe": min_ret / min_vol, "label": "最小方差"})
 
             return pd.DataFrame(points)
@@ -259,7 +262,12 @@ def compute_efficient_frontier_points(
         cur_ret = float(mu @ cur_w)
         cur_vol = float(np.sqrt(cur_w @ cov @ cur_w))
         df["label"] = ""
-        df.loc[len(df)] = {"volatility": cur_vol, "return": cur_ret, "sharpe": (cur_ret - 0.03) / cur_vol if cur_vol > 0 else 0, "label": "当前组合"}
+        df.loc[len(df)] = {
+            "volatility": cur_vol,
+            "return": cur_ret,
+            "sharpe": (cur_ret - 0.03) / cur_vol if cur_vol > 0 else 0,
+            "label": "当前组合",
+        }
         return df
     except Exception as e:
         logger.warning(f"numpy 随机采样失败: {e}")
@@ -275,7 +283,7 @@ def compute_equal_weight_metrics(returns: pd.DataFrame, current_weights: Dict[st
     if returns.empty or not current_weights:
         return {}
 
-    codes = [c for c in current_weights.keys() if c in returns.columns]
+    codes = [c for c in current_weights if c in returns.columns]
     if not codes:
         return {}
 
@@ -298,7 +306,7 @@ def compute_equal_weight_metrics(returns: pd.DataFrame, current_weights: Dict[st
     eq_mdd = float(drawdown.min()) if not drawdown.empty else 0
 
     # 分散化比率 = 1 - HHI
-    hhi = float((eq_w ** 2).sum())
+    hhi = float((eq_w**2).sum())
     diversification = 1 - hhi
 
     return {
@@ -319,7 +327,7 @@ def compute_current_metrics(returns: pd.DataFrame, weights: Dict[str, float]) ->
     if returns.empty or not weights:
         return {}
 
-    codes = [c for c in weights.keys() if c in returns.columns]
+    codes = [c for c in weights if c in returns.columns]
     if not codes:
         return {}
 
@@ -340,7 +348,7 @@ def compute_current_metrics(returns: pd.DataFrame, weights: Dict[str, float]) ->
     drawdown = (nav - peak) / peak
     cur_mdd = float(drawdown.min()) if not drawdown.empty else 0
 
-    hhi = float((w ** 2).sum())
+    hhi = float((w**2).sum())
     diversification = 1 - hhi
 
     return {
@@ -376,11 +384,13 @@ def compute_industry_weights(weights: Dict[str, float], industry_map: Dict[str, 
 
     rows = []
     for ind, w in sorted(industry_weight.items(), key=lambda x: -x[1]):
-        rows.append({
-            "industry": ind,
-            "actual_weight": w,
-            "benchmark_weight": bench,
-            "deviation": w - bench,
-        })
+        rows.append(
+            {
+                "industry": ind,
+                "actual_weight": w,
+                "benchmark_weight": bench,
+                "deviation": w - bench,
+            }
+        )
 
     return pd.DataFrame(rows)

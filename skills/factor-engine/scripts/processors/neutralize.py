@@ -8,6 +8,7 @@
 - 支持 polars 后端（透传 ``ctx.backend``）
 - 输出新增 ``{factor}_neutral`` 列
 """
+
 from __future__ import annotations
 
 import logging
@@ -75,11 +76,7 @@ class NeutralizeProcessor(Processor):
         result = df.copy()
 
         # 行业列缺失时从 ctx.industry_df merge
-        if (
-            self.neutralize_industry
-            and self.industry_col not in result.columns
-            and ctx.industry_df is not None
-        ):
+        if self.neutralize_industry and self.industry_col not in result.columns and ctx.industry_df is not None:
             industry_cols = [c for c in ["code", self.industry_col] if c in ctx.industry_df.columns]
             if industry_cols:
                 result = result.merge(ctx.industry_df[industry_cols], on="code", how="left")
@@ -87,8 +84,18 @@ class NeutralizeProcessor(Processor):
 
         # 确定待中性化的因子列
         # 默认排除非因子列；如果 ctx.factor_names 指定，优先用之
-        exclude_cols = {"code", "date", "industry", "estimated_mv", "money_flow_raw",
-                        "ret_1d", "ret_5d", "ret_20d", "ret_60d", "turnover_5d"}
+        exclude_cols = {
+            "code",
+            "date",
+            "industry",
+            "estimated_mv",
+            "money_flow_raw",
+            "ret_1d",
+            "ret_5d",
+            "ret_20d",
+            "ret_60d",
+            "turnover_5d",
+        }
         if ctx.factor_names:
             factor_names = [f for f in ctx.factor_names if f in result.columns]
         else:
@@ -105,9 +112,7 @@ class NeutralizeProcessor(Processor):
         if self.neutralize_industry and self.industry_col not in result.columns:
             needed.append(self.industry_col)
         if needed:
-            logger.warning(
-                f"NeutralizeProcessor: 必需列 {needed} 缺失，无法中性化，原样返回"
-            )
+            logger.warning(f"NeutralizeProcessor: 必需列 {needed} 缺失，无法中性化，原样返回")
             return result
 
         # 调用现有向量化实现，透传 backend

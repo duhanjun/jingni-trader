@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 """报告插件加载器。
 
 扫描 plugins/ 目录下的插件文件夹，读取 plugin.yaml 并动态导入 render.py，
 构建 ReportPlugin 并注册到 registry。支持 reload() 实现新增插件无需重启。
 """
+
 from __future__ import annotations
 
 import importlib.util
@@ -24,7 +24,8 @@ def _parse_plugin_yaml(yaml_path: str) -> dict:
     """解析 plugin.yaml，失败返回空 dict。"""
     try:
         import yaml
-        with open(yaml_path, "r", encoding="utf-8") as f:
+
+        with open(yaml_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
             return data if isinstance(data, dict) else {}
     except Exception as e:
@@ -112,9 +113,8 @@ def scan(plugins_dir: str = None) -> List[str]:
 
     for entry in sorted(os.listdir(plugins_dir)):
         full = os.path.join(plugins_dir, entry)
-        if os.path.isdir(full) and os.path.exists(os.path.join(full, "plugin.yaml")):
-            if load(full):
-                loaded.append(entry)
+        if os.path.isdir(full) and os.path.exists(os.path.join(full, "plugin.yaml")) and load(full):
+            loaded.append(entry)
     return loaded
 
 

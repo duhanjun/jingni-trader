@@ -12,6 +12,7 @@
 - 使用临时 QUANT_WORK_DIR，避免污染真实归档目录
 - 开启 ALLOW_SYNTHETIC_FALLBACK=true，验证无外部依赖时仍能跑完整个管道
 """
+
 import os
 import sys
 import tempfile
@@ -19,14 +20,14 @@ import shutil
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本目录用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
+# 本文件所有用例真实调用 MasterEngine.run_pipeline，触发原生扩展跨进程加载；
+# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存）。
 pytestmark = [
     pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
 ]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # 测试前后环境清理（避免影响其它测试 / 真实运行）
@@ -72,15 +73,19 @@ def _build_synthetic_external_data() -> "pd.DataFrame":
         highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n)))
         lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n)))
         vol = rng.randint(1_000_000, 10_000_000, n)
-        frames.append(pd.DataFrame({
-            "code": code,
-            "date": dates,
-            "open": opens.round(2),
-            "high": highs.round(2),
-            "low": lows.round(2),
-            "close": closes.round(2),
-            "volume": vol,
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": opens.round(2),
+                    "high": highs.round(2),
+                    "low": lows.round(2),
+                    "close": closes.round(2),
+                    "volume": vol,
+                }
+            )
+        )
     return pd.concat(frames, ignore_index=True)
 
 
@@ -106,21 +111,22 @@ def test_e2e_data_factor_backtest_report():
     """全链路 e2e：四个阶段均产出约定产物，且管道不在 Windows 下因日志编码崩溃"""
     temp_work_dir = tempfile.mkdtemp(prefix="jingni_trader_e2e_")
     try:
-        _push_env({
-            "QUANT_WORK_DIR": temp_work_dir,
-            "ALLOW_SYNTHETIC_FALLBACK": "true",
-            # 仅启用 websearch（无注入函数），触发合成数据兜底，
-            # 验证无外部数据源依赖时仍能跑完整个管道
-            "DATA_BACKENDS": "websearch",
-            "LOG_LEVEL": "INFO",
-        })
+        _push_env(
+            {
+                "QUANT_WORK_DIR": temp_work_dir,
+                "ALLOW_SYNTHETIC_FALLBACK": "true",
+                # 仅启用 websearch（无注入函数），触发合成数据兜底，
+                # 验证无外部数据源依赖时仍能跑完整个管道
+                "DATA_BACKENDS": "websearch",
+                "LOG_LEVEL": "INFO",
+            }
+        )
 
         results = _run_e2e(temp_work_dir)
 
         # 1) 管道整体成功（DATA/BACKTEST 为关键阶段，失败会整体 stop）
         assert results.get("success") is True, (
-            f"全链路未成功: failed_stages={results.get('failed_stages')}, "
-            f"errors={results.get('errors')}"
+            f"全链路未成功: failed_stages={results.get('failed_stages')}, errors={results.get('errors')}"
         )
 
         # 2) 四个目标阶段均被完成
@@ -130,6 +136,7 @@ def test_e2e_data_factor_backtest_report():
 
         # 3) 约定产物文件在磁盘上确实存在（复用 EXPECTED_ARTIFACTS 思路）
         import engine as engine_mod
+
         expected = engine_mod.EXPECTED_ARTIFACTS
         stage_dir_map = {
             "DATA": engine_mod.DATA_DIR,
@@ -140,9 +147,7 @@ def test_e2e_data_factor_backtest_report():
         ctx = results.get("context", {})
         for stage in ("DATA", "FACTOR", "BACKTEST", "REPORT"):
             # 优先用 ctx.artifacts 中记录的相对/绝对路径
-            artifact = (ctx.get("artifacts") or {}).get(stage) or os.path.join(
-                stage_dir_map[stage], expected[stage]
-            )
+            artifact = (ctx.get("artifacts") or {}).get(stage) or os.path.join(stage_dir_map[stage], expected[stage])
             assert artifact and os.path.exists(artifact), (
                 f"阶段 {stage} 产物缺失: expected={expected[stage]}, resolved={artifact}"
             )

@@ -1,29 +1,53 @@
+# -*- coding: utf-8 -*-
+# 上一行是必须的：pip 读取 requirements 时若无 BOM 与 PEP 263 编码声明，
+# 会退回 locale 编码（中文 Windows 为 cp936/gbk），本文件的中文注释将导致
+# `UnicodeDecodeError: 'gbk' codec can't decode byte`，`pip install -r` 直接失败。
 # 核心数据处理
 pandas>=2.0.0
 numpy>=1.24.0
 scipy>=1.10.0
-pyarrow>=10.0.0
 
 # 数据获取
-akshare>=1.10.0
+# akshare 版本区间（REQ-CITONG-RESUME 依赖治理，2026-09-02）：
+#   下限 1.12 —— 与仓库根 pyproject.toml 对齐。此前本文件写 >=1.10.0、
+#     pyproject.toml 写 >=1.12，两处下限不一致（Linus3 实测报告 §5 已登记）。
+#     取较高者 1.12 为统一口径：它由本仓库既已声明，可同时满足两处约束，
+#     且不会把任何已安装环境判为不合格。
+#   上限 <2.0.0 —— akshare 不保证 semver，公开接口（列名、symbol 取值、
+#     返回结构）在次版本间即可能变更；2.x 属可自由破坏变更的大版本。
+#     本仓 data-engine 强依赖其返回列（如「央行中间价」「到期收益率」、
+#     同业存单(AAA) 等 symbol 字面量、涨停池「封板资金」列），
+#     不设上限等于把「某天上游改名即全线静默取空」的风险留给客户环境。
+#   实测基线：akshare 1.18.81 / Python 3.13.8（2026-09-02 全量实测通过）。
+#   ⚠️ 未独立验证 1.12 是否包含全部所用接口（本机为 1.18.81，未做降级验证）。
+akshare>=1.12,<2.0.0
 tushare>=1.2.0
 baostock>=0.8.0
+pytdx>=1.72.0  # 通达信行情库（data-engine tdxquant 适配器）
 
 # 技术分析（默认后端 pandas_ta，纯 Python 无需 C 依赖；TA-Lib 为可选增强，
 # 需本地 C 库，与 SKILL.md FACTOR_BACKEND 默认 pandas_ta 一致）
-pandas-ta>=0.3.0
+#
+# 2026-09-02 换包（根因修复，非绕过）：pandas-ta → pandas-ta-classic。
+# 依据（PyPI 实测）：
+#   1) pandas-ta 0.3.x 全系列已被上游从 PyPI 删除，0.3.14b0 现在返回 404，
+#      故 `pandas-ta>=0.3.0` 在 Python 3.11 上无解（heavy-tests 红灯根因）；
+#   2) 现存 pandas-ta 0.4.67b0 / 0.4.71b0 为预发布重写版，
+#      Requires-Python >=3.12，且新增 numba==0.61.2 + llvmlite 原生依赖——
+#      与上面「纯 Python、无需 C 依赖」的选型理由直接矛盾；
+#   3) pandas-ta-classic 是同一血脉续作：py3-none-any 纯 Python wheel、
+#      Requires-Python >=3.10、无 numba。适配层所需 59 个后端函数实测：
+#      pandas-ta 0.4.71b0 可用 37/59，pandas-ta-classic 0.6.52 可用 45/59。
+# 注意：其顶层模块名是 pandas_ta_classic（不是 drop-in）。
+# 适配层已改为优先 import pandas_ta_classic，失败再回退 pandas_ta。
+pandas-ta-classic==0.6.52
 
 # ===== 可选依赖（非必需，按需安装）=====
 # TA-Lib：可选因子计算后端（FACTOR_BACKEND=talib 时启用），需先安装系统 C 库
 # TA-Lib>=0.4.0
 
-# 回测框架
-backtrader>=1.9.0
-vectorbt>=0.25.0
-
 # 风险与组合管理
 PyPortfolioOpt>=1.5.0
-Riskfolio-Lib>=5.0.0
 # cvxpy 固定到已验证兼容版本，规避 Windows 下原生扩展线程竞态导致的
 # `Windows fatal exception: access violation`（OPEN-2026-017 残余根因之一）
 cvxpy==1.9.2
@@ -31,7 +55,6 @@ cvxpy==1.9.2
 # 可视化
 matplotlib>=3.7.0
 plotly>=5.14.0
-quantstats>=0.9.0
 
 # 因子分析（alphalens 原版停止维护，使用 alphalens-reloaded 兼容 pandas 2.0）
 alphalens-reloaded>=0.4.5
@@ -43,14 +66,31 @@ polars>=0.20.0
 scikit-learn>=1.3.0
 lightgbm>=3.3.0
 catboost>=1.2
+# XGBoost（REQ-2026-1014 三筛批次 2026-10-14：MODEL_TYPE=xgboost 入库；
+# 缺失时 _create_model 自动降级 random_forest，不阻断 MODEL 阶段）
+xgboost>=1.7.0
 # 超参优化与实验追踪（strategy-model-engine 可选；未安装时自动降级跳过）
 optuna>=3.0.0
 mlflow>=2.0.0
 joblib>=1.3.0
 
+# parquet 引擎（data-engine 缓存落盘 / reports-engine 制品读取的唯一引擎）
+# 为何不是可选：pandas.to_parquet / read_parquet 缺引擎时抛 ImportError，
+# 两侧均无 try/except 降级分支——缺失即功能不可用（CI fast tier 43 条失败即此因）。
+# 与仓库根 pyproject.toml 的 [project].dependencies 保持同口径（两处都要声明：
+# CI 的 heavy-tests job 只装本文件，不装仓库根依赖）。
+pyarrow>=17.0.0
+
 # 模板渲染（reports-engine 报告 HTML 必需）
 jinja2>=3.1.0
 
-# 工具库
-python-dateutil>=2.8.0
-pytz>=2023.3
+# 配置解析（factor-engine pipeline.yaml / reports-engine plugin.yaml 必需）
+PyYAML>=6.0
+
+# LLM 解读（reports-engine scripts/llm_client.py；openai 库缺失时经 requests 兜底）
+openai>=1.0.0
+requests>=2.31.0
+
+# 数据模型与存储（pydantic 数据校验 / sqlalchemy ORM）
+pydantic>=2.0.0
+sqlalchemy>=2.0.0

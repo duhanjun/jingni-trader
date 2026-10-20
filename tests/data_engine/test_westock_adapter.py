@@ -8,6 +8,11 @@
 - 轻限频护栏：批量标的上限 / 单标的最小间隔（mock 时间验证不阻塞）
 - 架构契约：get_financial / get_stock_list 不提供 → 抛 DataNotFoundError / NotImplementedError
 - L3 轻量实测：600519 为锚点，真实拉取近若干交易日收盘，校验 schema
+- 单只容错契约（2026-10-15 收编）：get_daily 单只失败跳过+警告、全失败仍抛
+  DataNotFoundError 触发降级（勿退回归「一只失败整批抛错」——全市场 8000+ 只
+  场景会被单只坏标的全歼）
+- WAF curl 兜底（2026-10-15 收编）：_http_get 遇 HTTP 403/405/406/429/501
+  （TLS 指纹拦截形态）时 fallback subprocess curl；其余 HTTP 错误仍抛 NetworkError
 
 设计：复用 test_quality_gate.py 的 scripts 包注册模式动态加载适配器模块，
 避免 import 阶段因缺包崩溃。
@@ -155,7 +160,13 @@ class TestWestockDailyParse:
             with pytest.raises(errs.DataNotFoundError):
                 adapter.get_daily(["600519.SH"], "2026-08-01", "2026-08-31")
 
-    def test_network_error_raises_network_error(self):
+    def test_network_error_all_symbols_fail_raises_data_not_found(self):
+        """全部标的网络失败 → DataNotFoundError（单只容错契约的边界）。
+
+        2026-10-15 收编变更：原期望 NetworkError 直抛；单只容错落地后，
+        单只失败只跳过、全失败才抛错，且抛的是 DataNotFoundError（引擎
+        降级链对该类型有既有处理）。契约未消失、只是失败点上移。
+        """
         mod = _load_adapter_module()
         errs = _load_errors_module()
         adapter = mod.WestockAdapter()
@@ -164,8 +175,80 @@ class TestWestockDailyParse:
             "_http_get",
             side_effect=errs.NetworkError("tencent", "boom"),
         ):
-            with pytest.raises(errs.NetworkError):
+            with pytest.raises(errs.DataNotFoundError):
                 adapter.get_daily(["600519.SH"], "2026-08-01", "2026-08-31")
+
+    def test_partial_symbol_failure_skips_and_warns(self):
+        """部分标的失败 → 跳过失败者、返回成功者并告警（单只容错契约本体）。
+
+        全市场拉数场景列表混有可转债/指数等腾讯 fqkline 返回 501/无数据
+        的标的；一只坏标的不应让 8000+ 只已成功数据整体抛错丢弃。
+        """
+        mod = _load_adapter_module()
+        errs = _load_errors_module()
+        adapter = mod.WestockAdapter()
+
+        def _fake_http_get(url: str) -> str:
+            if "sh600519" in url:
+                return KLINE_BODY
+            raise errs.NetworkError("tencent", "boom")
+
+        with (
+            mock.patch.object(adapter, "_http_get", side_effect=_fake_http_get),
+            mock.patch.object(mod, "logger") as logger_mock,
+        ):
+            df = adapter.get_daily(["600519.SH", "000001.SZ"], "2026-08-01", "2026-08-31")
+
+        assert not df.empty, "成功标的的数据必须返回，不被失败者拖累"
+        assert set(df["code"].unique()) == {"600519.SH"}
+
+        # 告警须点名跳过量（可观测性：用户能知道少了哪只）。
+        # logger 用惰性 %-格式化，mock 记录的是 (fmt, *args)，须还原后再匹配。
+        def _render(call) -> str:
+            fmt = call.args[0] if call.args else ""
+            return fmt % call.args[1:] if len(call.args) > 1 else str(fmt)
+
+        warn_msgs = [_render(c) for c in logger_mock.warning.call_args_list]
+        assert any("单只拉取失败跳过 1/2" in m and "000001.SZ" in m for m in warn_msgs), (
+            f"应有跳过告警，实际: {warn_msgs}"
+        )
+
+    def test_waf_http_error_falls_back_to_curl(self):
+        """WAF 形态 HTTP 错误（403/405/406/429/501）→ fallback curl 成功返回。
+
+        根因（收编注释）：腾讯 WAF 按 TLS 指纹（JA3）拦截 Python ssl 客户端
+        （HTTP 501，无论 UA/代理），但 curl 指纹放行。
+        """
+        import urllib.error
+
+        mod = _load_adapter_module()
+        adapter = mod.WestockAdapter()
+        with (
+            mock.patch.object(
+                urllib.request, "urlopen", side_effect=urllib.error.HTTPError("u", 501, "Not Implemented", {}, None)
+            ),
+            mock.patch.object(adapter, "_http_get_via_curl", return_value=KLINE_BODY) as curl_mock,
+        ):
+            body = adapter._http_get("https://example.invalid/q")
+        assert body == KLINE_BODY
+        curl_mock.assert_called_once()
+
+    def test_other_http_error_still_raises_network_error(self):
+        """非 WAF 形态 HTTP 错误（如 404）→ 不触发 curl 兜底，仍抛 NetworkError。"""
+        import urllib.error
+
+        mod = _load_adapter_module()
+        errs = _load_errors_module()
+        adapter = mod.WestockAdapter()
+        with (
+            mock.patch.object(
+                urllib.request, "urlopen", side_effect=urllib.error.HTTPError("u", 404, "Not Found", {}, None)
+            ),
+            mock.patch.object(adapter, "_http_get_via_curl", return_value=KLINE_BODY) as curl_mock,
+        ):
+            with pytest.raises(errs.NetworkError):
+                adapter._http_get("https://example.invalid/q")
+        curl_mock.assert_not_called()
 
 
 @pytest.mark.skill_data_engine
@@ -209,12 +292,31 @@ class TestWestockUnsupportedTypes:
     def test_supported_data_types_extended(self):
         mod = _load_adapter_module()
         expected = {
-            "daily", "kline", "market_kline", "market_realtime",
-            "financial", "financial_report",
-            "capital_flow", "dragon_tiger", "shareholder",
-            "basic_stock_list", "basic_stock_info", "basic_trade_calendar",
+            "daily",
+            "kline",
+            "market_kline",
+            "market_realtime",
+            "financial",
+            "financial_report",
+            "capital_flow",
+            "dragon_tiger",
+            "shareholder",
+            "basic_stock_list",
+            "basic_stock_info",
+            "basic_trade_calendar",
             "basic_adjust_factor",
-            "ref_dividend", "ref_suspend_resume", "ref_locked_shares", "ref_forecast",
+            "ref_dividend",
+            "ref_suspend_resume",
+            "ref_locked_shares",
+            "ref_forecast",
+            # REQ-CITONG-RESUME 第二批迁移前置（2026-09-02）：westock 可覆盖的 7 项
+            "market_breadth",
+            "macro_yield_curve",
+            "macro_money_rate",
+            "macro_event",
+            "macro_economic",
+            "fx_list",
+            "fx_kline",
         }
         assert mod.WestockAdapter.SUPPORTED_DATA_TYPES == expected
 

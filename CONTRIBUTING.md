@@ -2,6 +2,10 @@
 
 面向 jingni-trader 的贡献者与维护者。用户向文档见 [README.md](./README.md)。
 
+> **回流说明（2026-08-28）**：本文件自主目录（`d:/codebuddy/jingni-trader`）回流至 A 树
+> 权威源，并按 A 树实测数据校正了测试规模数字、移除了已失效的 M 树相关口径。
+> 权威源详见 `knowledge/engineering/jingni-trader-source-of-truth.md`。
+
 ---
 
 ## 1. 本地测试：必须用目录分批，禁止依赖全量 `pytest`
@@ -23,11 +27,11 @@
 | 方式 | 结果 |
 |------|------|
 | `pytest tests`（全量） | ❌ 稳定崩溃（access violation，约 69% 处）|
-| 目录分批 + 单进程 + 单线程 BLAS | ✅ **909 passed / 0 failed / 0 crash** |
+| 目录分批 + 单进程 + 单线程 BLAS | ✅ 全绿、0 crash |
 
 ### 1.3 本地准入门禁命令（推荐）
 
-与 CI 的 `heavy-regression` job 同构（见 `.github/workflows/ci.yml`）：
+与 CI 的 `heavy-regression` job 同构：
 
 ```bash
 # Linux / macOS / Git Bash
@@ -63,16 +67,19 @@ foreach ($d in $dirs) {
 
 `-p no:randomly` 固定用例顺序，保证原生库加载时序确定（若安装了 pytest-randomly）。
 
+> 注：全局 `tests/conftest.py` 已用 `os.environ.setdefault` 设置上述三个变量，
+> 命令行再次显式指定可覆盖局部场景。
+
 ### 1.4 默认安全子集
 
 `pytest.ini` 的 `addopts` 已排除 `heavy` 与全部 `requires_*` 标记，裸跑 `pytest` 不会
-加载原生扩展。当前状态：
+加载原生扩展。当前状态（A 树，2026-08-28 实测）：
 
 ```
-899/993 tests collected (94 deselected)
+1134/1337 tests collected (203 deselected)
 ```
 
-其中 94 项被 deselect 的是 heavy / 网络 / 真实凭证类用例，由 CI 的
+其中 203 项被 deselect 的是 heavy / 网络 / 真实凭证类用例，由 CI 的
 `heavy-regression` job 按目录分批执行。
 
 ---
@@ -91,40 +98,29 @@ pre-commit run --all-files     # 手动全跑
 | hook | 作用 |
 |------|------|
 | `python-syntax-check` | `compileall` 语法检查 |
-| `sync-consistency` | **三方一致性校验**（见 §3） |
 | `key-test-subset` | 关键契约测试子集 |
 
-### 2.2 三方一致性校验
+### 2.2 工程门禁（全量）
 
 ```bash
-python scripts/check_sync_consistency.py            # 轻量（pre-commit 用）
-python scripts/check_sync_consistency.py --deep     # 追加内容漂移比对
-python scripts/check_sync_consistency.py --list-protected
-python scripts/check_sync_consistency.py --json     # 机器可读
+python core/generator/quality_gate_ci.py
 ```
 
-| 检查项 | 级别 | 内容 |
-|--------|------|------|
-| `tracked-artifact` | **ERROR** | 版本库混入运行时产物（已跟踪文件不受 .gitignore 保护）|
-| `unprotected` | **ERROR** | 仓库副本 16 项受保护资产缺失（防反向覆盖）|
-| `unpushed` | WARN | 领先/落后 origin/main |
-| `git-dirty` | WARN | 未提交改动（自动排除产物）|
-| `drift` | INFO（`--deep`）| 共有文件内容漂移 |
-
-ERROR 级会阻断提交，WARN 不阻断。
+该门禁覆盖 IR 批量校验、skill frontmatter、密钥扫描、共享层同步等 23 项检查。
+其中安全维度（`secret.scan`）为**一票否决项，不可降级放行**。
 
 ---
 
 ## 3. 单一权威源与同步方向
 
-**权威源是 `core/skills/jingni-tech/jingni-trader/`（A 树）。同步链单向：**
+**权威源是本目录（`core/skills/jingni-tech/jingni-trader/`，A 树）。**
 
 ```
 A（权威源）──①镜像──> B（core/ir/_shared/skills/jingni-trader/，裁剪引用版）
      │
-     └──②发布──> M（d:/codebuddy/jingni-trader）──③push──> G（GitHub）
+     └──②发布──> G（GitHub）
 
-⛔ 禁止：G→A、G→M、M→A 的反向覆盖
+⛔ 禁止：G→A、G→B、B→A 的反向覆盖
 ```
 
 规范详见 `knowledge/engineering/jingni-trader-source-of-truth.md`。
@@ -142,16 +138,14 @@ python core/tools/sync_shared_jingni_trader.py --apply
 
 ### 3.2 ⚠ 避免并发写同一目录
 
-A 树 11-backend 资产回灌主目录期间，**不要多人/多会话并发写同一工作目录**。
+多人/多会话并发写同一工作目录会造成中间态互相覆盖。已观察到的后果：
 
-已观察到的并发写入后果：
-
-- `tests/data_engine` 用例数在 163 ↔ 289 之间跳变
+- 用例数在两次采集间跳变
 - 文件一度 `No such file or directory`，随后又出现
 - 未提交的中间态被其他会话的 `git checkout --` / `git stash` 撤走
 
-**建议的串行归属**：回灌窗口期内，由单一负责人独占该工作目录，
-其余会话只读，待回灌完成并提交后再接手。
+**建议的串行归属**：改动窗口期内由单一负责人独占该工作目录，其余会话只读，
+待修改完成并提交后再接手。
 
 ---
 

@@ -10,7 +10,7 @@
 | FACTOR_DIR | 因子数据存储目录 | 否 | "./workspace/factors" |
 | IC_TYPE | IC计算方式 | 否 | "normal" |
 | QUANT_WORK_DIR | 工作目录根路径 | 否 | "./workspace" |
-| QUANT_ALPHALENS_REPORT | 是否生成 alphalens 因子分析报告（0/1） | 否 | "0" |
+| QUANT_ALPHALENS_REPORT | 是否生成 alphalens 因子分析报告（0/1） | 否 | "1" |
 
 ## 配置文件
 
@@ -43,19 +43,23 @@ MAX_CORRELATION = 0.8
 ## 后端选择
 
 - `talib`: 使用 TA-Lib 计算技术指标（需要安装 ta-lib）
-- `pandas_ta`: 使用 pandas-ta（纯 Python，默认）
+- `pandas_ta`: 使用 pandas-ta-classic（纯 Python，默认；顶层模块 `pandas_ta_classic`，
+  原 pandas-ta 0.3.x 已从 PyPI 删除、0.4.x 需 py3.12 + numba，详见 requirements.txt 注释）
 
 ## Alphalens 因子分析报告
 
-通过 `QUANT_ALPHALENS_REPORT` 环境变量控制是否在 FACTOR 阶段自动生成 alphalens 因子分析报告。
+通过 `QUANT_ALPHALENS_REPORT` 环境变量控制是否在 FACTOR 阶段自动生成 alphalens 因子分析报告。**默认开启**（Damon 2026-10-14 裁定：分组回测可见默认开）。
 
-### 启用方式
+### 开关方式
 
 ```bash
-# 启用（每个入选因子输出 4 PNG + 1 HTML + 1 JSON）
+# 默认即开启；产物形态以后端为准：Windows 方案 C=指标 JSON+HTML（无 PNG），
+# 非 Windows 且显式设 QUANT_ALPHALENS_NATIVE=1 时为原生全量 4 PNG+1HTML+1JSON
+
+# 显式开启（与默认等效）
 export QUANT_ALPHALENS_REPORT=1
 
-# 关闭（默认，不生成额外报告）
+# 显式关闭（不生成额外报告）
 export QUANT_ALPHALENS_REPORT=0
 ```
 
@@ -92,7 +96,7 @@ metrics.json 中的 `suggested_verdict` 字段基于以下阈值（参考 RuleJu
 import os
 os.environ['FACTOR_BACKEND'] = 'pandas_ta'
 os.environ['FACTOR_DIR'] = './factors'
-os.environ['QUANT_ALPHALENS_REPORT'] = '1'  # 启用 alphalens 报告
+os.environ['QUANT_ALPHALENS_REPORT'] = '1'  # 显式开启（默认已开启；设 '0' 关闭）
 
 from engine import run, FactorEngine
 result = run(ctx)

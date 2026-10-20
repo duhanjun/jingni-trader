@@ -7,6 +7,7 @@
 - 含 NaN → 填充后重试，仍失败则对角线收缩
 - 正常数据 → 仍走 ledoit_wolf 原路径
 """
+
 from __future__ import annotations
 
 import os
@@ -25,8 +26,7 @@ PORTFOLIO_ENGINE_PATH = os.path.join(PORTFOLIO_ENGINE_DIR, "engine.py")
 
 def _load_portfolio_engine_module():
     """显式加载 portfolio-risk-engine/engine.py 为独立模块（与现有测试同模式）。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -35,7 +35,8 @@ def _load_portfolio_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -169,7 +170,15 @@ def test_optimize_max_sharpe_infeasible_falls_back_to_min_variance(optimizer):
     exp = exp.reindex(cov.columns).fillna(0.0)
 
     fake = _make_fake_ef(max_sharpe_raises=True, min_vol_raises=False)
-    with mock.patch.object(mod, "EfficientFrontier", fake):
+    # create=True 必需（2026-09-01 修复）：EfficientFrontier 来自**可选依赖** pypfopt
+    # （pyproject 的 [project.optional-dependencies] optional 组，非主 dependencies），
+    # 未安装时 engine.py 的 try-import 失败 → 模块命名空间内**不存在该属性**，
+    # 而 mock.patch.object 默认不允许打补丁不存在的属性 → AttributeError，
+    # 与本用例要验的「降级链控制流」毫无关系。CI fast tier 只 `pip install -e .`
+    # （不含 optional 组），故此前在未装 pypfopt 的环境恒红。
+    # 本用例的设计意图（见 _make_fake_ef docstring）正是「用桩替换求解器，使降级链
+    # 验证与 cvxpy/pypfopt 实际可用性解耦」，允许创建该符号即为该意图的实现。
+    with mock.patch.object(mod, "EfficientFrontier", fake, create=True):
         weights, meta = optimizer.optimize(exp, cov, method="max_sharpe")
     assert isinstance(weights, pd.Series)
     assert len(weights) == 5
@@ -190,7 +199,8 @@ def test_optimize_all_methods_fail_falls_back_to_equal_weight(optimizer):
     exp = exp.reindex(cov.columns).fillna(0.0)
 
     fake = _make_fake_ef(max_sharpe_raises=True, min_vol_raises=True)
-    with mock.patch.object(mod, "EfficientFrontier", fake):
+    # create=True 理由同上：EfficientFrontier 为可选依赖符号，未安装时不存在于模块命名空间。
+    with mock.patch.object(mod, "EfficientFrontier", fake, create=True):
         weights, meta = optimizer.optimize(exp, cov, method="max_sharpe")
     assert isinstance(weights, pd.Series)
     assert len(weights) == 5

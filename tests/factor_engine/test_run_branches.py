@@ -9,6 +9,7 @@
 - 已有 FACTOR 产物 → 直接返回 cache
 - DATA 产物不存在 → 失败 + 错误信息
 """
+
 from __future__ import annotations
 
 import os
@@ -22,10 +23,11 @@ import pandas as pd
 # 共用辅助函数（与原 test_jingni_datafeed_integration.py 保持一致）
 # ============================================================================
 
-def _make_ctx(factor_source="jingni", stock_pool=None,
-              start="2024-01-01", end="2024-06-30"):
+
+def _make_ctx(factor_source="jingni", stock_pool=None, start="2024-01-01", end="2024-06-30"):
     """构造测试用 Context 对象"""
     from scripts.context import Context
+
     ctx = Context(
         task_id="test",
         stock_pool=stock_pool or [],
@@ -39,6 +41,7 @@ def _make_ctx(factor_source="jingni", stock_pool=None,
 def _make_data_parquet(tmp_path):
     """构造最小可用 DATA parquet（OHLCV），供 factor-engine 本地计算路径使用"""
     import numpy as np
+
     codes = ["000001.SZ", "600000.SH"]
     frames = []
     rng = np.random.RandomState(42)
@@ -46,15 +49,19 @@ def _make_data_parquet(tmp_path):
         dates = pd.bdate_range("2024-01-01", "2024-03-31")
         n = len(dates)
         closes = 10 * (1 + np.cumsum(rng.normal(0, 0.01, n)))
-        frames.append(pd.DataFrame({
-            "code": code,
-            "date": dates,
-            "open": closes,
-            "high": closes * 1.01,
-            "low": closes * 0.99,
-            "close": closes,
-            "volume": rng.randint(1_000_000, 5_000_000, n),
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": closes,
+                    "high": closes * 1.01,
+                    "low": closes * 0.99,
+                    "close": closes,
+                    "volume": rng.randint(1_000_000, 5_000_000, n),
+                }
+            )
+        )
     df = pd.concat(frames, ignore_index=True)
     path = str(tmp_path / "cleaned_data.parquet")
     df.to_parquet(path, index=False)
@@ -64,6 +71,7 @@ def _make_data_parquet(tmp_path):
 # ============================================================================
 # 测试用例
 # ============================================================================
+
 
 class TestFactorEngineRunBranches:
     """验证 factor-engine.run() 在不同 factor_source 下的产物路径。"""
@@ -75,18 +83,21 @@ class TestFactorEngineRunBranches:
 
         # 直接修改 engine 模块的 FACTOR_DIR 全局变量
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
         data_path = _make_data_parquet(tmp_path)
         ctx = _make_ctx(factor_source="jingni", stock_pool=["000001.SZ", "600000.SH"])
         ctx.update_artifact("DATA", data_path)
 
-        mock_factors = pd.DataFrame({
-            "code": ["000001.SZ", "600000.SH"],
-            "date": pd.to_datetime(["2024-01-02", "2024-01-02"]),
-            "factor_name": ["momentum_20d", "momentum_20d"],
-            "factor_value": [0.05, -0.03],
-        })
+        mock_factors = pd.DataFrame(
+            {
+                "code": ["000001.SZ", "600000.SH"],
+                "date": pd.to_datetime(["2024-01-02", "2024-01-02"]),
+                "factor_name": ["momentum_20d", "momentum_20d"],
+                "factor_value": [0.05, -0.03],
+            }
+        )
 
         with mock.patch.object(fe_engine, "_try_load_factor_from_datafeed", return_value=mock_factors):
             result = fe_engine.run(ctx)
@@ -105,6 +116,7 @@ class TestFactorEngineRunBranches:
         os.makedirs(factor_dir, exist_ok=True)
 
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
         data_path = _make_data_parquet(tmp_path)
@@ -125,6 +137,7 @@ class TestFactorEngineRunBranches:
         os.makedirs(factor_dir, exist_ok=True)
 
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
         data_path = _make_data_parquet(tmp_path)
@@ -142,6 +155,7 @@ class TestFactorEngineRunBranches:
         os.makedirs(factor_dir, exist_ok=True)
 
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
         # 预置一个已存在的 FACTOR 产物

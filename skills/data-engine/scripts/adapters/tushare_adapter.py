@@ -6,6 +6,7 @@ Tushare Pro 数据源适配器
 - 异常会被 tushare_error_classifier 归类为 QuotaExceededError / RateLimitError / NetworkError 等
 - 上层 DataEngine 据此判断是否切换到下一个数据源
 """
+
 from __future__ import annotations
 
 import time
@@ -32,12 +33,19 @@ class TushareAdapter(BaseDataProvider):
     # basic_stock_list✅(5543行) / basic_adjust_factor✅(21行, get_adj_factor 实装)。
     # R2 积分门控：capital_flow/dragon_tiger 在配额不足时经 classify_tushare_error 抛
     # QuotaExceededError 触发降级，避免 engine 静默拿空。
-    SUPPORTED_DATA_TYPES = {"daily", "financial", "capital_flow", "dragon_tiger", "basic_stock_list", "basic_adjust_factor"}
+    SUPPORTED_DATA_TYPES = {
+        "daily",
+        "financial",
+        "capital_flow",
+        "dragon_tiger",
+        "basic_stock_list",
+        "basic_adjust_factor",
+    }
 
     def __init__(self, token: str | None = None):
         token = token or TUSHARE_TOKEN
         if not token:
-            raise ValueError("Tushare token 未设置，请设置环境变量 TUSHARE_TOKEN")
+            raise DataSourceError("tushare", "Tushare token 未设置，请设置环境变量 TUSHARE_TOKEN")
         ts.set_token(token)
         self.pro = ts.pro_api()
         # 用于频率控制

@@ -8,6 +8,7 @@
 成功路径（实际跑回测生成 backtest_result.json）需要完整上游产物，
 本测试只覆盖契约边界。
 """
+
 from __future__ import annotations
 
 import os
@@ -27,8 +28,7 @@ BACKTEST_ENGINE_PATH = os.path.join(BACKTEST_ENGINE_DIR, "engine.py")
 
 def _load_backtest_engine_module():
     """显式加载 backtest-engine/engine.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -37,7 +37,8 @@ def _load_backtest_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -72,12 +73,19 @@ def _make_data_parquet(tmp_path):
         dates = pd.bdate_range("2024-01-01", "2024-03-31")
         n = len(dates)
         closes = 10 * (1 + np.cumsum(rng.normal(0, 0.01, n)))
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": closes, "high": closes * 1.01,
-            "low": closes * 0.99, "close": closes,
-            "volume": rng.randint(1_000_000, 5_000_000, n),
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": closes,
+                    "high": closes * 1.01,
+                    "low": closes * 0.99,
+                    "close": closes,
+                    "volume": rng.randint(1_000_000, 5_000_000, n),
+                }
+            )
+        )
     df = pd.concat(frames, ignore_index=True)
     path = str(tmp_path / "cleaned_data.parquet")
     df.to_parquet(path, index=False)
@@ -87,6 +95,7 @@ def _make_data_parquet(tmp_path):
 def _make_ctx(stock_pool=None):
     """构造 backtest-engine 标准输入 Context"""
     from scripts.context import Context
+
     return Context(
         task_id="test_backtest",
         stock_pool=stock_pool or ["000001.SZ", "600000.SH"],

@@ -16,28 +16,42 @@
 - FACTOR 产物缺 industry 列时，环形图退化为单色扇区
 - 任一上游字段缺失时显示「数据不可用」占位，不阻塞生成
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import os
-from typing import Any, Dict, Optional
+import sys
+from typing import Any, Dict
 
 import pandas as pd
 
 import plotly.graph_objects as go
 
+from scripts.plotly_inline import fig_to_html
+from scripts.simulation_only_mark import inject_simulation_only_meta as _inject_simulation_only
+
 logger = logging.getLogger("reports-engine.portfolio_template")
 
 # 行业配色板（按行业分组着色）
 INDUSTRY_COLORS = [
-    "#3b82f6", "#ef4444", "#10b981", "#f59e0b",
-    "#8b5cf6", "#ec4899", "#06b6d4", "#84cc16",
-    "#f97316", "#6366f1", "#14b8a6", "#adfa1b",
+    "#3b82f6",
+    "#ef4444",
+    "#10b981",
+    "#f59e0b",
+    "#8b5cf6",
+    "#ec4899",
+    "#06b6d4",
+    "#84cc16",
+    "#f97316",
+    "#6366f1",
+    "#14b8a6",
+    "#adfa1b",
 ]
 
 
-def load_industry_map(factor_path: Optional[str]) -> Dict[str, str]:
+def load_industry_map(factor_path: str | None) -> Dict[str, str]:
     """从 FACTOR 产物加载 {code: industry} 映射。
 
     数据缺失容错：路径不存在或无 industry 列时返回空 dict。
@@ -49,7 +63,7 @@ def load_industry_map(factor_path: Optional[str]) -> Dict[str, str]:
         if "industry" not in df.columns or "code" not in df.columns:
             return {}
         latest = df[df["date"] == df["date"].max()]
-        return dict(zip(latest["code"], latest["industry"]))
+        return dict(zip(latest["code"], latest["industry"], strict=False))
     except Exception as e:
         logger.warning(f"加载行业映射失败（退化为单色）: {e}")
         return {}
@@ -75,34 +89,36 @@ def make_weight_pie_chart(
 
     # 按行业分组分配颜色
     unique_industries = sorted(set(industries))
-    color_map = {
-        ind: INDUSTRY_COLORS[i % len(INDUSTRY_COLORS)]
-        for i, ind in enumerate(unique_industries)
-    }
+    color_map = {ind: INDUSTRY_COLORS[i % len(INDUSTRY_COLORS)] for i, ind in enumerate(unique_industries)}
     colors = [color_map[ind] for ind in industries]
 
     # 悬停文本
     hover_text = [
         f"{code}<br>权重: {w * 100:.2f}%<br>行业: {ind}"
-        for code, w, ind in zip(codes, values, industries)
+        for code, w, ind in zip(codes, values, industries, strict=False)
     ]
 
-    fig = go.Figure(data=[go.Pie(
-        labels=codes,
-        values=values,
-        hole=0.55,
-        marker=dict(colors=colors),
-        hovertext=hover_text,
-        hoverinfo="text",
-        textinfo="label+percent",
-        textposition="outside",
-    )])
+    fig = go.Figure(
+        data=[
+            go.Pie(
+                labels=codes,
+                values=values,
+                hole=0.55,
+                marker=dict(colors=colors),
+                hovertext=hover_text,
+                hoverinfo="text",
+                textinfo="label+percent",
+                textposition="outside",
+            )
+        ]
+    )
 
     # 中心注释
     center_text = f"{num_assets} 资产<br>{optimization_method}"
     fig.add_annotation(
         text=center_text,
-        x=0.5, y=0.5,
+        x=0.5,
+        y=0.5,
         font=dict(size=14, color="#1f2937"),
         showarrow=False,
     )
@@ -115,7 +131,7 @@ def make_weight_pie_chart(
         legend=dict(orientation="h", y=-0.1),
     )
 
-    return fig.to_html(full_html=False, include_plotlyjs="cdn")
+    return fig_to_html(fig)
 
 
 def build_portfolio_html(
@@ -126,6 +142,7 @@ def build_portfolio_html(
     pie_chart_html: str,
     chart_theme: str = "plotly_white",
     p1p2_charts_html: str = "",
+    deep_html: str = "",
 ) -> str:
     """构建组合优化报告完整 HTML。
 
@@ -136,15 +153,18 @@ def build_portfolio_html(
     from datetime import datetime
     from scripts.renderers.svg_components import COLORS, render_metric_card
     from scripts.templates.common_components import (
-        build_page_css, build_nav_bar_html, build_footer_html,
+        build_page_css,
+        build_nav_bar_html,
+        build_footer_html,
     )
+    from scripts.deep_analysis_common import LLM_SECTION_CSS
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     # 优化指标卡片
     metrics = metadata.get("metrics", {}) or {}
-    optimization_method = metadata.get("optimization_method", "unknown")
-    num_assets = metadata.get("num_assets", len(weights))
+    metadata.get("optimization_method", "unknown")
+    metadata.get("num_assets", len(weights))
 
     cards_html = []
     if metrics:
@@ -152,24 +172,36 @@ def build_portfolio_html(
         volatility = metrics.get("volatility")
         sharpe = metrics.get("sharpe_ratio")
         if expected_ret is not None:
-            cards_html.append(render_metric_card(
-                "预期收益", f"{expected_ret * 100:.2f}%",
-                color=COLORS["up"] if expected_ret >= 0 else COLORS["down"],
-            ))
+            cards_html.append(
+                render_metric_card(
+                    "预期收益",
+                    f"{expected_ret * 100:.2f}%",
+                    color=COLORS["up"] if expected_ret >= 0 else COLORS["down"],
+                )
+            )
         if volatility is not None:
-            cards_html.append(render_metric_card(
-                "波动率", f"{volatility * 100:.2f}%",
-                color=COLORS["warning"],
-            ))
+            cards_html.append(
+                render_metric_card(
+                    "波动率",
+                    f"{volatility * 100:.2f}%",
+                    color=COLORS["warning"],
+                )
+            )
         if sharpe is not None:
-            cards_html.append(render_metric_card(
-                "夏普比率", f"{sharpe:.3f}",
-                color=COLORS["success"] if sharpe >= 0 else COLORS["danger"],
-            ))
+            cards_html.append(
+                render_metric_card(
+                    "夏普比率",
+                    f"{sharpe:.3f}",
+                    color=COLORS["success"] if sharpe >= 0 else COLORS["danger"],
+                )
+            )
         if "actual_turnover" in metrics:
-            cards_html.append(render_metric_card(
-                "实际换手率", f"{metrics['actual_turnover'] * 100:.2f}%",
-            ))
+            cards_html.append(
+                render_metric_card(
+                    "实际换手率",
+                    f"{metrics['actual_turnover'] * 100:.2f}%",
+                )
+            )
 
     # VaR/CVaR 风险指标
     var_cvar = metadata.get("var_cvar", {}) or {}
@@ -183,12 +215,14 @@ def build_portfolio_html(
             <h2>风险指标（VaR/CVaR）</h2>
             <div class="metrics-grid">
                 {render_metric_card("VaR", f"{var_val * 100:.2f}%", f"置信度 {confidence * 100:.0f}%", color=COLORS["warning"])}
-                {render_metric_card("CVaR", f"{cvar_val * 100:.2f}%", f"Expected Shortfall", color=COLORS["danger"])}
+                {render_metric_card("CVaR", f"{cvar_val * 100:.2f}%", "Expected Shortfall", color=COLORS["danger"])}
             </div>
         </div>
         """
     else:
-        var_cvar_html = '<div class="section"><h2>风险指标（VaR/CVaR）</h2><div class="placeholder">数据不可用</div></div>'
+        var_cvar_html = (
+            '<div class="section"><h2>风险指标（VaR/CVaR）</h2><div class="placeholder">数据不可用</div></div>'
+        )
 
     # 约束检查结果
     constraint_check = metadata.get("constraint_check", {}) or {}
@@ -224,9 +258,9 @@ def build_portfolio_html(
             cls = "negative" if triggered else "positive"
             stop_rows += (
                 f'<tr><td>组合日亏损止损</td><td class="{cls}">{status}</td>'
-                f'<td>{daily_ret * 100:.2f}%</td>'
-                f'<td>{threshold * 100:.2f}%</td>'
-                f'<td>{reason or "-"}</td></tr>'
+                f"<td>{daily_ret * 100:.2f}%</td>"
+                f"<td>{threshold * 100:.2f}%</td>"
+                f"<td>{reason or '-'}</td></tr>"
             )
 
         triggered_codes = [c for c, t in individual_stops.items() if t]
@@ -234,7 +268,7 @@ def build_portfolio_html(
             stop_rows += (
                 f'<tr><td>个股止损触发</td><td class="negative">{len(triggered_codes)} 只</td>'
                 f'<td colspan="3">{", ".join(triggered_codes[:10])}'
-                f'{"..." if len(triggered_codes) > 10 else ""}</td></tr>'
+                f"{'...' if len(triggered_codes) > 10 else ''}</td></tr>"
             )
         elif individual_stops:
             stop_rows += '<tr><td>个股止损</td><td class="positive">○ 无触发</td><td colspan="3">-</td></tr>'
@@ -244,7 +278,7 @@ def build_portfolio_html(
         <div class="section">
             <h2>止损信号</h2>
             <div class="alert {alert_cls}">
-                {'⚠ 存在触发的止损信号' if any_triggered else '✓ 无止损信号触发'}
+                {"⚠ 存在触发的止损信号" if any_triggered else "✓ 无止损信号触发"}
             </div>
             <table>
                 <thead><tr><th>类型</th><th>状态</th><th>当前值</th><th>阈值</th><th>说明</th></tr></thead>
@@ -259,18 +293,21 @@ def build_portfolio_html(
 
     page_css = build_page_css()
     nav_html = build_nav_bar_html()
-    footer_html = build_footer_html(disclaimer=(
-        "本报告由 JingniTrader 基于历史行情、风险模型与优化参数自动生成，仅供学习研究用途，不构成任何投资建议。"
-        "组合权重为模型在既定收益预期、风险预算与约束条件下的求解结果，基于历史数据与参数假设，"
-        "实际市场相关性、波动率与收益预期均可能变化，模型输出对参数较为敏感。"
-        "优化权重不代表未来最优配置，不构成买卖或仓位指令，实盘交易有风险，请谨慎决策。"
-    ))
+    footer_html = build_footer_html(
+        disclaimer=(
+            "本报告由 JingniTrader 基于历史行情、风险模型与优化参数自动生成，仅供学习研究用途，不构成任何投资建议。"
+            "组合权重为模型在既定收益预期、风险预算与约束条件下的求解结果，基于历史数据与参数假设，"
+            "实际市场相关性、波动率与收益预期均可能变化，模型输出对参数较为敏感。"
+            "优化权重不代表未来最优配置，不构成买卖或仓位指令，实盘交易有风险，请谨慎决策。"
+        )
+    )
 
-    return f"""<!DOCTYPE html>
+    return _inject_simulation_only(f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="simulation_only" content="true">
 <title>组合优化报告</title>
 <style>
     /* 统一页面布局 + 导航栏 + 底部版权栏（与其余报告一致） */
@@ -285,6 +322,8 @@ def build_portfolio_html(
     .alert {{ padding: 12px 16px; border-radius: 6px; margin-bottom: 12px; font-size: 14px; font-weight: 500; }}
     .alert-danger {{ background: #fee2e2; color: var(--danger); border-left: 3px solid var(--danger); }}
     .alert-ok {{ background: #d1fae5; color: var(--success); border-left: 3px solid var(--success); }}
+    /* ── LLM 深度解读章节（四报告统一，复用 technical/fundamental 语义）── */
+    {LLM_SECTION_CSS}
 </style>
 </head>
 <body>
@@ -324,16 +363,18 @@ def build_portfolio_html(
 
 {stop_signals_html}
 
+{deep_html}
+
 {footer_html}
 </body>
-</html>"""
+</html>""")
 
 
 def build_portfolio_report(
     portfolio_artifact_path: str,
     portfolio_metadata: Dict[str, Any],
-    factor_path: Optional[str] = None,
-    data_path: Optional[str] = None,
+    factor_path: str | None = None,
+    data_path: str | None = None,
     chart_theme: str = "plotly_white",
     include_p1: bool = True,
     include_p2: bool = True,
@@ -359,7 +400,7 @@ def build_portfolio_report(
     weights = {}
     if portfolio_artifact_path and os.path.exists(portfolio_artifact_path):
         try:
-            with open(portfolio_artifact_path, "r", encoding="utf-8") as f:
+            with open(portfolio_artifact_path, encoding="utf-8") as f:
                 weights = json.load(f)
         except Exception as e:
             logger.warning(f"加载权重文件失败: {e}")
@@ -395,52 +436,109 @@ def build_portfolio_report(
             # F-P1-2: 风险贡献分解
             try:
                 from scripts.templates.portfolio_charts_p1p2 import make_risk_contribution_chart
+
                 rc_html = make_risk_contribution_chart(weights, cov_matrix, chart_theme)
-                p1p2_charts_html += f'<div class="section"><h2>风险贡献分解</h2><div class="chart-container">{rc_html}</div></div>'
+                p1p2_charts_html += (
+                    f'<div class="section"><h2>风险贡献分解</h2><div class="chart-container">{rc_html}</div></div>'
+                )
             except Exception as e:
                 logger.warning(f"F-P1-2 风险贡献分解生成失败: {e}")
-                p1p2_charts_html += '<div class="section"><h2>风险贡献分解</h2><div class="placeholder">生成失败</div></div>'
+                p1p2_charts_html += (
+                    '<div class="section"><h2>风险贡献分解</h2><div class="placeholder">生成失败</div></div>'
+                )
 
             # F-P1-3: 有效前沿
             try:
                 from scripts.templates.portfolio_charts_p1p2 import make_efficient_frontier_chart
+
                 ef_html = make_efficient_frontier_chart(returns_df, weights, chart_theme)
-                p1p2_charts_html += f'<div class="section"><h2>有效前沿</h2><div class="chart-container">{ef_html}</div></div>'
+                p1p2_charts_html += (
+                    f'<div class="section"><h2>有效前沿</h2><div class="chart-container">{ef_html}</div></div>'
+                )
             except Exception as e:
                 logger.warning(f"F-P1-3 有效前沿生成失败: {e}")
-                p1p2_charts_html += '<div class="section"><h2>有效前沿</h2><div class="placeholder">生成失败</div></div>'
+                p1p2_charts_html += (
+                    '<div class="section"><h2>有效前沿</h2><div class="placeholder">生成失败</div></div>'
+                )
 
         if include_p2:
             # F-P2-1: 协方差热力图
             try:
                 from scripts.templates.portfolio_charts_p1p2 import make_covariance_heatmap
+
                 cov_html = make_covariance_heatmap(weights, cov_matrix, chart_theme)
-                p1p2_charts_html += f'<div class="section"><h2>协方差矩阵</h2><div class="chart-container">{cov_html}</div></div>'
+                p1p2_charts_html += (
+                    f'<div class="section"><h2>协方差矩阵</h2><div class="chart-container">{cov_html}</div></div>'
+                )
             except Exception as e:
                 logger.warning(f"F-P2-1 协方差热力图生成失败: {e}")
-                p1p2_charts_html += '<div class="section"><h2>协方差矩阵</h2><div class="placeholder">生成失败</div></div>'
+                p1p2_charts_html += (
+                    '<div class="section"><h2>协方差矩阵</h2><div class="placeholder">生成失败</div></div>'
+                )
 
             # F-P2-2: 行业配置偏差
             try:
                 from scripts.templates.portfolio_charts_p1p2 import make_industry_deviation_chart
+
                 ind_html = make_industry_deviation_chart(weights, industry_map)
-                p1p2_charts_html += f'<div class="section"><h2>行业配置偏差</h2><div class="svg-container">{ind_html}</div></div>'
+                p1p2_charts_html += (
+                    f'<div class="section"><h2>行业配置偏差</h2><div class="svg-container">{ind_html}</div></div>'
+                )
             except Exception as e:
                 logger.warning(f"F-P2-2 行业偏差生成失败: {e}")
-                p1p2_charts_html += '<div class="section"><h2>行业配置偏差</h2><div class="placeholder">生成失败</div></div>'
+                p1p2_charts_html += (
+                    '<div class="section"><h2>行业配置偏差</h2><div class="placeholder">生成失败</div></div>'
+                )
 
             # F-P2-3: 优化前后对比
             try:
                 from scripts.templates.portfolio_charts_p1p2 import make_comparison_table_and_radar
+
                 cmp_html = make_comparison_table_and_radar(
-                    weights, returns_df,
+                    weights,
+                    returns_df,
                     portfolio_metadata.get("metrics", {}),
                     chart_theme,
                 )
                 p1p2_charts_html += f'<div class="section"><h2>优化前后对比</h2>{cmp_html}</div>'
             except Exception as e:
                 logger.warning(f"F-P2-3 优化前后对比生成失败: {e}")
-                p1p2_charts_html += '<div class="section"><h2>优化前后对比</h2><div class="placeholder">生成失败</div></div>'
+                p1p2_charts_html += (
+                    '<div class="section"><h2>优化前后对比</h2><div class="placeholder">生成失败</div></div>'
+                )
+
+    # ── 数据缺口感知：依据已渲染章节与 metadata 字段推导各高级分析数据可用性 ──
+    def _section_ok(label: str) -> bool:
+        return (
+            (f"<h2>{label}</h2>" in p1p2_charts_html)
+            and ("生成失败" not in p1p2_charts_html.split(f"<h2>{label}</h2>")[-1].split("</div>")[0])
+            and ("数据不可用" not in p1p2_charts_html.split(f"<h2>{label}</h2>")[-1].split("</div>")[0])
+        )
+
+    data_gaps = {
+        "covariance": _section_ok("协方差矩阵"),
+        "efficient_frontier": _section_ok("有效前沿"),
+        "risk_contribution": _section_ok("风险贡献分解"),
+        "var_cvar": bool(portfolio_metadata.get("var_cvar")),
+        "optimization_compare": _section_ok("优化前后对比"),
+    }
+
+    # ── 深度解读（自包含 LLM，章节永不空白；无 Key → 规则兜底；数据缺口感知）──
+    # 复用 render.py 已 load 的同源数据（weights/metadata/目标权重），不重复读文件。
+    try:
+        _pf_plugin_dir = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "plugins", "portfolio_report"
+        )
+        _pf_plugin_dir = os.path.abspath(_pf_plugin_dir)
+        if _pf_plugin_dir not in sys.path:
+            sys.path.insert(0, _pf_plugin_dir)
+        from portfolio_report_llm import run_portfolio_deep_analysis
+
+        _target_weights = portfolio_metadata.get("target_weights", {}) or {}
+        deep_html = run_portfolio_deep_analysis(weights, portfolio_metadata, _target_weights, data_gaps)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"组合优化深度解读生成失败，跳过该章节: {e}")
+        deep_html = ""
 
     return build_portfolio_html(
         weights=weights,
@@ -450,4 +548,5 @@ def build_portfolio_report(
         pie_chart_html=pie_chart_html,
         chart_theme=chart_theme,
         p1p2_charts_html=p1p2_charts_html,
+        deep_html=deep_html,
     )

@@ -13,7 +13,15 @@
 - 需真实 alphalens-reloaded 的测试打 @pytest.mark.requires_alphalens，缺失时 skip
 - 不依赖 alphalens 的测试（fallback 路径 / 默认开关 / 字段校验）始终运行
 - 使用 importlib.util 加载 alphalens_adapter.py 为独立模块，避免与主 scripts 包冲突
+
+flaky 销项（2026-10-11，OPEN-2026-0828-02 关单）：
+`test_spawn_child_imports_adapter_via_module_path_injection` 曾为环境型 flaky
+（spawn 子进程 + Queue get(timeout=30)，Windows 下偶发超时）。按登记册销项条件
+把超时窗口提高到 100s（登记册实测 spawn 峰值 101s 系 63.94/100.84s 两轮抖动
+上界，全局护栏 120s 内留余量），连跑多轮无复现后摘除 known_flaky 标记。
+历史证据见 tests/flaky-registry.md 销项段。
 """
+
 from __future__ import annotations
 
 import importlib.util as ilu
@@ -33,6 +41,22 @@ FACTOR_ENGINE_DIR = os.path.join(ROOT, "skills", "factor-engine")
 ADAPTER_PATH = os.path.join(FACTOR_ENGINE_DIR, "scripts", "alphalens_adapter.py")
 
 
+def _ensure_factor_engine_dir_first() -> None:
+    """把 factor-engine 目录**无条件置顶**到 sys.path[0]（remove-then-insert）。
+
+    背景（F-3，2026-10-15）：tests/factor_engine/test_factor_library_expansion.py
+    在**模块级**（收集期）`sys.path.append(FE_ROOT)`，使 FE_ROOT 留在 sys.path
+    **尾部**。Windows spawn 子进程经 preparation data 继承父进程 sys.path 的
+    **顺序**，于是子进程 `import scripts.alphalens_adapter` 先解析到技能根的
+    主 scripts 包 → ModuleNotFoundError（实测：合跑确定性红、单跑绿）。
+    条件式 `if not in: insert(0)` 在污染态下被跳过（目录已在路径中），故改为
+    先移除全部重复再置顶——无论此前被 append 到何处都生效。
+    """
+    while FACTOR_ENGINE_DIR in sys.path:
+        sys.path.remove(FACTOR_ENGINE_DIR)
+    sys.path.insert(0, FACTOR_ENGINE_DIR)
+
+
 # ---------------------------------------------------------------------------
 # 模块加载辅助
 # ---------------------------------------------------------------------------
@@ -43,11 +67,7 @@ def _load_adapter():
 
     遵循项目硬约束：测试独立 conftest.py 清理 sys.path，避免子 skill 间冲突。
     """
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -72,6 +92,7 @@ def _alphalens_installed() -> bool:
     """检查 alphalens-reloaded 是否真实可用"""
     try:
         import alphalens  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -100,12 +121,20 @@ def _make_factor_and_price(n_days=60, n_stocks=30, seed=42):
             # 价格：受因子值影响（正相关，确保 IC > 0）
             base_price = 10.0 + j * 0.5
             close = base_price * (1 + factor_val * 0.01) + rng.normal(0, 0.1)
-            rows_factor.append({
-                "date": d, "code": c, "test_factor": factor_val,
-            })
-            rows_price.append({
-                "date": d, "code": c, "close": close,
-            })
+            rows_factor.append(
+                {
+                    "date": d,
+                    "code": c,
+                    "test_factor": factor_val,
+                }
+            )
+            rows_price.append(
+                {
+                    "date": d,
+                    "code": c,
+                    "close": close,
+                }
+            )
 
     factor_df = pd.DataFrame(rows_factor)
     price_df = pd.DataFrame(rows_price)
@@ -119,23 +148,24 @@ def _make_factor_and_price(n_days=60, n_stocks=30, seed=42):
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
-def test_disabled_by_default(tmp_path, monkeypatch):
-    """T3-9 测试 5：默认环境变量下不生成任何文件。
+def test_enabled_by_default(tmp_path, monkeypatch):
+    """T3-9 测试 5（2026-10-14 语义迁移）：默认环境变量下启用。
 
-    验证：QUANT_ALPHALENS_REPORT 未设置 / =0 时，generate_for_factor 不生成文件。
+    验证：QUANT_ALPHALENS_REPORT 未设置（默认）→ 启用（Damon 2026-10-14
+    裁定：分组回测可见默认开）；显式设 0 → 关闭；显式设 1 → 启用。
+    变异自证：把 alphalens_adapter.is_alphalens_enabled 默认值改回 "0"
+    时，本用例首尾两条 delenv 断言转红。
     """
     monkeypatch.delenv("QUANT_ALPHALENS_REPORT", raising=False)
     mod = _load_adapter()
 
-    # 模块级 is_alphalens_enabled() 应返回 False
-    assert mod.is_alphalens_enabled() is False
+    # 默认（未设置）→ 启用
+    assert mod.is_alphalens_enabled() is True
 
     factor_df, price_df = _make_factor_and_price()
-    output_dir = tmp_path / "reports"
+    tmp_path / "reports"
 
-    # 直接调用 generate_for_factor，环境变量未启用时仍可生成（fallback 路径）
-    # 但 is_alphalens_enabled() 应该返回 False，调用方据此跳过
-    # 这里直接验证 is_alphalens_enabled() 行为
+    # 显式关闭仍然有效（默认开启不剥夺用户的关闭权）
     monkeypatch.setenv("QUANT_ALPHALENS_REPORT", "0")
     assert mod.is_alphalens_enabled() is False
 
@@ -143,7 +173,7 @@ def test_disabled_by_default(tmp_path, monkeypatch):
     assert mod.is_alphalens_enabled() is True
 
     monkeypatch.delenv("QUANT_ALPHALENS_REPORT", raising=False)
-    assert mod.is_alphalens_enabled() is False
+    assert mod.is_alphalens_enabled() is True
 
 
 @pytest.mark.skill_factor_engine
@@ -191,9 +221,15 @@ def test_fallback_when_alphalens_missing(tmp_path, monkeypatch):
     # 验证 metrics.json 含 8 个必填字段
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
     required_fields = {
-        "factor", "top_quantile_return", "bottom_quantile_return",
-        "long_short_return", "long_short_sharpe",
-        "ic_mean", "ic_ir", "avg_turnover_top_quantile", "suggested_verdict",
+        "factor",
+        "top_quantile_return",
+        "bottom_quantile_return",
+        "long_short_return",
+        "long_short_sharpe",
+        "ic_mean",
+        "ic_ir",
+        "avg_turnover_top_quantile",
+        "suggested_verdict",
     }
     missing = required_fields - set(metrics.keys())
     assert not missing, f"metrics.json 缺少字段: {missing}"
@@ -225,9 +261,15 @@ def test_metrics_json_contains_8_fields(tmp_path, monkeypatch):
 
     # 8 个必填字段 + 1 个 _backend 标识
     required = [
-        "factor", "top_quantile_return", "bottom_quantile_return",
-        "long_short_return", "long_short_sharpe",
-        "ic_mean", "ic_ir", "avg_turnover_top_quantile", "suggested_verdict",
+        "factor",
+        "top_quantile_return",
+        "bottom_quantile_return",
+        "long_short_return",
+        "long_short_sharpe",
+        "ic_mean",
+        "ic_ir",
+        "avg_turnover_top_quantile",
+        "suggested_verdict",
     ]
     for field in required:
         assert field in metrics, f"缺少字段: {field}"
@@ -237,8 +279,7 @@ def test_metrics_json_contains_8_fields(tmp_path, monkeypatch):
         elif field == "suggested_verdict":
             assert metrics[field] in ("ACCEPT", "REVIEW", "REJECT")
         else:
-            assert isinstance(metrics[field], (int, float)), \
-                f"字段 {field} 应为数值，实际: {type(metrics[field])}"
+            assert isinstance(metrics[field], (int, float)), f"字段 {field} 应为数值，实际: {type(metrics[field])}"
 
 
 @pytest.mark.skill_factor_engine
@@ -258,11 +299,14 @@ def test_matplotlib_agg_backend(tmp_path, monkeypatch):
     # mock matplotlib
     fake_mpl = mock.MagicMock()
 
-    with mock.patch.dict(sys.modules, {
-        "alphalens": fake_alphalens,
-        "matplotlib": fake_mpl,
-        "matplotlib.pyplot": mock.MagicMock(),
-    }):
+    with mock.patch.dict(
+        sys.modules,
+        {
+            "alphalens": fake_alphalens,
+            "matplotlib": fake_mpl,
+            "matplotlib.pyplot": mock.MagicMock(),
+        },
+    ):
         with mock.patch.object(mod, "_alphalens_available", return_value=True):
             mod.AlphalensAdapter.generate_full_report(
                 factor_data=fake_factor_data,
@@ -290,9 +334,7 @@ def test_extract_metrics_correctness():
     # mock alphalens.performance 的各函数（兼容 alphalens-reloaded 0.4.x）
     fake_al = mock.MagicMock()
     # 分层收益：2 列（top/bot），10 行
-    fake_al.performance.factor_returns.return_value = pd.DataFrame(
-        {"1D": [0.01] * 10, "5D": [0.02] * 10}
-    )
+    fake_al.performance.factor_returns.return_value = pd.DataFrame({"1D": [0.01] * 10, "5D": [0.02] * 10})
     # IC 数据：10 行 × 3 列（周期）
     fake_al.performance.factor_information_coefficient.return_value = pd.DataFrame(
         {"1D": [0.05] * 10, "5D": [0.04] * 10, "20D": [0.03] * 10}
@@ -348,9 +390,7 @@ def test_to_alphalens_format_basic():
     assert factor_data.index.names[0] == "date"
     assert factor_data.index.names[1] in ("code", "asset")
     # 应含 quantile 列（alphalens 自动添加）
-    assert "factor_quantile" in factor_data.columns or any(
-        "quantile" in c.lower() for c in factor_data.columns
-    )
+    assert "factor_quantile" in factor_data.columns or any("quantile" in c.lower() for c in factor_data.columns)
 
 
 @pytest.mark.skill_factor_engine
@@ -382,8 +422,12 @@ def test_generate_full_report_outputs_6_files(tmp_path):
 
     # 验证 6 个文件全部存在
     expected_files = [
-        paths["returns_png"], paths["ic_png"], paths["turnover_png"],
-        paths["summary_png"], paths["html"], paths["metrics_json"],
+        paths["returns_png"],
+        paths["ic_png"],
+        paths["turnover_png"],
+        paths["summary_png"],
+        paths["html"],
+        paths["metrics_json"],
     ]
     for fpath in expected_files:
         assert os.path.exists(fpath), f"文件未生成: {fpath}"
@@ -391,8 +435,157 @@ def test_generate_full_report_outputs_6_files(tmp_path):
     # 验证 metrics.json 含 8 必填字段
     metrics = json.loads(Path(paths["metrics_json"]).read_text(encoding="utf-8"))
     required = {
-        "factor", "top_quantile_return", "bottom_quantile_return",
-        "long_short_return", "long_short_sharpe",
-        "ic_mean", "ic_ir", "avg_turnover_top_quantile", "suggested_verdict",
+        "factor",
+        "top_quantile_return",
+        "bottom_quantile_return",
+        "long_short_return",
+        "long_short_sharpe",
+        "ic_mean",
+        "ic_ir",
+        "avg_turnover_top_quantile",
+        "suggested_verdict",
     }
     assert required.issubset(set(metrics.keys()))
+
+
+# ---------------------------------------------------------------------------
+# Task H 回归测试：Windows spawn 子进程 import 不继承父 sys.path 缺陷
+# ---------------------------------------------------------------------------
+
+
+def _spawn_child_probe(queue):
+    """spawn 子进程体（模块级，可 pickle）。
+
+    验证：子进程能否 import scripts.alphalens_adapter（修复后该目录已注入
+    sys.path / PYTHONPATH，spawn 子进程重建解释器时仍可得）。
+    """
+    try:
+        import scripts.alphalens_adapter as ada  # noqa: F401
+
+        queue.put(True)
+    except Exception as e:  # import 失败
+        queue.put(f"IMPORT_FAIL:{type(e).__name__}:{e}")
+
+
+@pytest.mark.skill_factor_engine
+@pytest.mark.unit
+def test_spawn_child_imports_adapter_via_module_path_injection():
+    """Task H 回归（根因）：spawn 子进程必须能从 scripts 包导入 alphalens_adapter。
+
+    2026-10-11 flaky 销项（OPEN-2026-0828-02）：原 Queue get(timeout=30) 在
+    Windows 高负载下偶发超时（登记册实测 63.94/100.84s 两轮抖动），现提高到
+    100s 并摘除 known_flaky 标记；全局护栏（pytest.ini timeout=120）仍兜底。
+
+    生产缺陷：标准脚本在 Windows 下因子引擎 multiprocessing.spawn 子进程不继承父
+    进程动态注入的 sys.path，导致子进程反序列化 worker（来自 scripts.alphalens_adapter）
+    时抛 ModuleNotFoundError: No module named 'scripts.alphalens_adapter' → FACTOR 卡死。
+
+    修复：alphalens_adapter.py 模块顶层即把 factor-engine 目录注入 sys.path；本测试
+    模拟"干净子进程"（sys.path 不含 factor-engine 目录）通过 spawn 启动 worker，
+    验证 import scripts.alphalens_adapter 成功 —— 即根因已修复。
+    """
+    import multiprocessing as mp
+
+    factor_engine_dir = FACTOR_ENGINE_DIR
+    # 无条件置顶（F-3）：收集期他文件的模块级 append 会把 FE_ROOT 留在 sys.path
+    # 尾部，条件式 insert 在污染态下被跳过 → spawn 子进程 scripts 包解析错位
+    # （实测合跑 ModuleNotFoundError: scripts.alphalens_adapter）。
+    _ensure_factor_engine_dir_first()
+
+    ctx = mp.get_context("spawn")
+    # 将 factor-engine 目录写入 PYTHONPATH（修复双保险），子进程继承
+    env_pypath = os.environ.get("PYTHONPATH", "")
+    if factor_engine_dir not in env_pypath.split(os.pathsep):
+        os.environ["PYTHONPATH"] = factor_engine_dir + os.pathsep + env_pypath
+
+    q: mp.Queue = ctx.Queue()
+    p = ctx.Process(target=_spawn_child_probe, args=(q,), daemon=True)
+    p.start()
+    try:
+        result = q.get(timeout=100)
+    except Exception as e:  # Queue 取不到 / 子进程 import 失败
+        p.join(timeout=5)
+        raise AssertionError(f"spawn 子进程 import scripts.alphalens_adapter 失败: {e}")
+    finally:
+        p.join(timeout=5)
+    assert result is True, f"spawn 子进程应成功导入 scripts.alphalens_adapter，实际: {result}"
+
+
+@pytest.mark.skill_factor_engine
+@pytest.mark.unit
+def test_ensure_factor_engine_dir_first_overrides_append_pollution():
+    """F-3 回归：收集期 append 污染态下，helper 仍把 FE_ROOT 置顶且不重复。
+
+    钉住对象：他测试文件模块级 sys.path.append 造成的「FE_ROOT 在尾部」
+    污染态——helper 必须 remove-then-insert（无条件置顶）而非条件式
+    insert（污染态下被跳过）。条件式写回退时本测试转红。
+    """
+    # 构造污染态：FE_ROOT 被 append 到尾部（复现收集期模块级 append）
+    while FACTOR_ENGINE_DIR in sys.path:
+        sys.path.remove(FACTOR_ENGINE_DIR)
+    sys.path.append(FACTOR_ENGINE_DIR)
+    assert sys.path[-1] == FACTOR_ENGINE_DIR, "污染态构造失败：FE_ROOT 不在尾部"
+    assert sys.path[0] != FACTOR_ENGINE_DIR, "污染态构造失败：FE_ROOT 已在顶部"
+
+    _ensure_factor_engine_dir_first()
+
+    assert sys.path[0] == FACTOR_ENGINE_DIR, "FE_ROOT 必须置顶（spawn 子进程继承 sys.path 顺序）"
+    assert sys.path.count(FACTOR_ENGINE_DIR) == 1, "FE_ROOT 不得重复入路径"
+
+
+@pytest.mark.skill_factor_engine
+@pytest.mark.unit
+def test_win32_skips_native_alphalens_to_path_c(tmp_path, monkeypatch):
+    """Task H 回归（Windows 护栏）：win32 默认跳过 alphalens 原生路径走方案 C。
+
+    验证：sys.platform == 'win32' 且未显式 QUANT_ALPHALENS_NATIVE=1 时，
+    generate_for_factor 即使 alphalens 可用也走方案 C（纯 pandas，绝不挂起），
+    生成 metrics.json + HTML（无 PNG），不触发原生 get_clean_factor_and_forward_returns。
+    """
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("QUANT_ALPHALENS_NATIVE", raising=False)
+    mod = _load_adapter()
+    # 强制认为 alphalens 可用，验证 win32 护栏仍走方案 C
+    with mock.patch.object(mod, "_alphalens_available", return_value=True):
+        factor_df, price_df = _make_factor_and_price()
+        output_dir = tmp_path / "reports"
+        result = mod.AlphalensAdapter.generate_for_factor(
+            factor_df=factor_df,
+            price_df=price_df,
+            factor_name="test_factor",
+            output_dir=str(output_dir),
+        )
+
+    assert result is not None, "win32 方案 C 应返回非 None"
+    assert result.get("backend") == "fallback_lite"
+    assert Path(result["metrics_json"]).exists()
+    assert Path(result["html"]).exists()
+    # 方案 C 不生成 PNG（证明未走原生 alphalens tear sheet）
+    assert len(list(output_dir.glob("*.png"))) == 0
+
+
+@pytest.mark.skill_factor_engine
+@pytest.mark.unit
+def test_non_win32_native_allowed_with_flag(tmp_path, monkeypatch):
+    """Task H 回归：非 win32 + QUANT_ALPHALENS_NATIVE=1 允许走原生路径调度。
+
+    验证 _native_allowed 逻辑：非 win32 且 flag=1 → True；缺失 flag → False。
+    （仅校验调度开关，不实际跑 alphalens 长算。）
+    """
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("QUANT_ALPHALENS_NATIVE", "1")
+    mod = _load_adapter()
+    # 通过 mock alphalens 可用，使进入路径 A 分支；_run_alphalens_full_with_timeout
+    # 在 alphalens 不可真实 import 时会异常 → 降级方案 C，验证调度开关不报错。
+    with mock.patch.object(mod, "_alphalens_available", return_value=True):
+        factor_df, price_df = _make_factor_and_price()
+        output_dir = tmp_path / "reports"
+        result = mod.AlphalensAdapter.generate_for_factor(
+            factor_df=factor_df,
+            price_df=price_df,
+            factor_name="test_factor",
+            output_dir=str(output_dir),
+        )
+    # 无论走原生（被 mock 打断降级）还是方案 C，都应产出有效结果（不卡死、不抛未捕获异常）
+    assert result is not None
+    assert Path(result["metrics_json"]).exists()

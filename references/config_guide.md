@@ -17,22 +17,31 @@
 
 | 变量名 | 描述 | 可选值 | 默认值 |
 |--------|------|--------|--------|
-| DATA_BACKENDS | 数据源后端（逗号分隔的优先级链，缺源自动降级） | baostock/akshare/websearch/tushare/xtquant/gm/tdxquant/wind/ifind | "baostock,akshare,websearch" |
-| DATA_BACKEND | （兼容）单源模式，仅当 DATA_BACKENDS 未设置时生效 | tushare/baostock/akshare/xtquant/gm | 空 |
-| BACKTEST_BACKEND | 回测框架 | native/rqalpha/backtrader/gm | "native" |
+| DATA_BACKENDS | 数据源后端（逗号分隔的优先级链，缺源自动降级） | local/westock/baostock/akshare/websearch（免费链）+ tushare/xtquant/gm/tdxquant/wind/ifind（按需调用组，opt-in） | "local,westock,baostock,akshare,websearch" |
+| DATA_BACKEND | （兼容）首选源模式：该源置顶 + 默认链兜底，仅当 DATA_BACKENDS 未设置时生效（旧行为是整体覆盖为无降级的单源；严格单源请改用 DATA_BACKENDS=<单个源>） | tushare/baostock/akshare/xtquant/gm | 空 |
+| BACKTEST_BACKEND | 回测框架 | **仅 native**（纯 pandas/numpy 原生实现）。rqalpha / backtrader / gm 为历史遗留选项名，**当前无任何实现**，设置后不生效也不报错 | "native" |
 | TRADE_BACKEND | 交易接口 | xtquant/gm | "xtquant" |
 | FACTOR_BACKEND | 因子计算库（技术指标） | talib/pandas_ta | "pandas_ta" |
 | QUANT_FACTOR_BACKEND | DataFrame 后端（IC/中性化/相关性热路径） | pandas/polars/auto | "pandas" |
+| FACTOR_HEAVY | 重型因子类别开关（ta_library TA 库 89 因子 / alpha101 83 公式 / legacy_libs 存量库 99 列，三类合计全量计算 10+ 分钟；默认关闭保住默认路径可用性，普通因子类别不受影响。2026-10-14 用户反馈采纳） | 0/1（"1" 或 true/yes 重开三类，运行时长增至 ~5 分钟） | 未设（关闭） |
 | QUANT_ALPHALENS_REPORT | 是否生成 Alphalens 因子分析报告 | 0/1 | "0" |
 | QUANT_LEGACY_PIPELINE | 强制走旧 4 步硬编码因子处理路径（兼容回滚） | 0/1 | "0" |
 | QUANT_WORK_DIR | 工作目录根路径 | 任意路径 | "./workspace" |
 
-> **数据源说明**：`DATA_BACKENDS` 是主变量，支持逗号分隔的优先级链（如
-> `DATA_BACKENDS=baostock,akshare,websearch`），缺源时自动降级到下一个。`tushare`
-> /`xtquant`/`gm`/`tdxquant`/`wind`/`ifind` 为 opt-in 商业源，需用户显式启用或设置
-> `DATA_BACKENDS` 环境变量（参见 `skills/data-engine/scripts/config.py` 的
-> `DEFAULT_DATA_SOURCES`）。旧的 `DATA_BACKEND` 单源变量仅作兼容，未设置
-> `DATA_BACKENDS` 时优先使用单源模式。
+> **数据源说明**：`DATA_BACKENDS` 是主变量，支持逗号分隔的优先级链。
+> **默认值（免费链 5 源，按优先级）**：`local → westock → baostock → akshare → websearch`
+> （代码真值见 `skills/data-engine/scripts/config.py::DEFAULT_DATA_SOURCES`；
+> `westock` 即腾讯公网行情直连免费源，旧名 `tencent`，同一源）。
+> 缺源时自动降级到下一个。`tushare`/`xtquant`/`gm`/`tdxquant`/`wind`/`ifind` 为
+> **按需调用组（opt-in）**，默认不进降级链，需用户通过对话显式指定或设置
+> `DATA_BACKENDS` 环境变量启用。旧的 `DATA_BACKEND` 变量仅作兼容：未设置
+> `DATA_BACKENDS` 时把它当作**首选源**，并把默认 5 源链追加在后兜底（2026-10-17 起；
+> 此前是整体覆盖为单源、无任何降级）。
+>
+> **取数字段级合并（2026-10-17 起）**：财务/估值拉取不再是「首个非空数据源即停」，
+> 而是累计各源结果、**按列合并**（缺失值由后续源填补）。同一标的的任何一列都可能
+> 来自不同数据源；财务取数另有一条专用链——`baostock` 被降到链尾（它在 ROA/经营
+> 现金流绝对额上存在源码级缺口，排在 akshare 之前会抢占链位），估值链接不降尾。
 
 ## factor-engine 高性能 DataFrame 后端
 
@@ -221,7 +230,7 @@ NEW_STOCK_EXCLUDE_DAYS = 60         # 新股保护期
 ```bash
 export TUSHARE_TOKEN="your_token_here"
 export GM_TOKEN="your_gm_token_here"
-export DATA_BACKENDS="baostock,akshare,websearch"
+export DATA_BACKENDS="local,westock,baostock,akshare,websearch"   # 默认免费链 5 源
 export LOG_LEVEL="DEBUG"
 ```
 

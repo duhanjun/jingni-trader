@@ -11,13 +11,12 @@
 8. 旧状态迁移成功
 9. 旧状态迁移字段缺失 raise
 """
+
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -27,11 +26,12 @@ import pytest
 # 动态加载 paper_ledger 模块（避免 sys.path 污染）
 # ============================================================================
 
+
 @pytest.fixture(scope="module")
 def paper_ledger_mod():
     """动态加载 execution-monitor-engine/scripts/paper_ledger.py"""
     import importlib.util as ilu
-    import sys
+
     repo_root = Path(__file__).resolve().parent.parent.parent
     mod_path = repo_root / "skills" / "execution-monitor-engine" / "scripts" / "paper_ledger.py"
     spec = ilu.spec_from_file_location("_paper_ledger_test", str(mod_path))
@@ -68,6 +68,7 @@ def _make_record(paper_ledger_mod, **overrides):
 # 1. 追加
 # ============================================================================
 
+
 class TestAppendPaperTrade:
     def test_append_creates_file(self, tmp_path, paper_ledger_mod):
         """追加记录后文件存在且内容正确"""
@@ -94,6 +95,7 @@ class TestAppendPaperTrade:
 # 2. 去重
 # ============================================================================
 
+
 class TestDedup:
     def test_duplicate_execution_id_raises(self, tmp_path, paper_ledger_mod):
         """execution_id 重复时 raise"""
@@ -108,6 +110,7 @@ class TestDedup:
 # ============================================================================
 # 3. 重放
 # ============================================================================
+
 
 class TestReplayLedger:
     def test_replay_rebuilds_state(self, tmp_path, paper_ledger_mod):
@@ -142,6 +145,7 @@ class TestReplayLedger:
 # ============================================================================
 # 4. T+1 强制
 # ============================================================================
+
 
 class TestTPlusOne:
     def test_sell_same_day_buy_raises(self, tmp_path, paper_ledger_mod):
@@ -204,6 +208,7 @@ class TestTPlusOne:
 # 5. confirmed=False raise
 # ============================================================================
 
+
 class TestConfirmedConstraint:
     def test_confirmed_false_raises_on_construct(self, paper_ledger_mod):
         """confirmed=False 在模型构造时 raise（P1-1.7）"""
@@ -223,6 +228,7 @@ class TestConfirmedConstraint:
 # ============================================================================
 # 6. 损坏行 skip
 # ============================================================================
+
 
 class TestCorruptLineSkip:
     def test_corrupt_lines_skipped(self, tmp_path, paper_ledger_mod):
@@ -246,21 +252,28 @@ class TestCorruptLineSkip:
 # 7. position_after_shares 重建
 # ============================================================================
 
+
 class TestPositionRebuild:
     def test_position_after_shares_tracked(self, tmp_path, paper_ledger_mod):
         """多笔交易后 position_after_shares 正确"""
         ledger = tmp_path / "ledger.jsonl"
         # 买入 200
         r1 = _make_record(
-            paper_ledger_mod, execution_id="p1",
-            side="buy", shares=200, position_after_shares=200,
+            paper_ledger_mod,
+            execution_id="p1",
+            side="buy",
+            shares=200,
+            position_after_shares=200,
         )
         paper_ledger_mod.append_paper_trade(ledger, r1)
         # 次日再买 100
         r2 = _make_record(
-            paper_ledger_mod, execution_id="p2",
+            paper_ledger_mod,
+            execution_id="p2",
             trade_date="2026-08-02",
-            side="buy", shares=100, position_after_shares=300,
+            side="buy",
+            shares=100,
+            position_after_shares=300,
         )
         paper_ledger_mod.append_paper_trade(ledger, r2)
 
@@ -272,6 +285,7 @@ class TestPositionRebuild:
 # 8. 旧状态迁移成功
 # ============================================================================
 
+
 class TestLegacyMigration:
     def test_migration_success(self, tmp_path, paper_ledger_mod):
         """account_state.json 存在但 ledger 不存在 → 自动迁移"""
@@ -281,9 +295,7 @@ class TestLegacyMigration:
         legacy_state = {
             "nav": 100000.0,
             "available_cash": 50000.0,
-            "positions": {
-                "600000.SH": {"volume": 200, "avg_cost": 10.0, "available_volume": 200}
-            },
+            "positions": {"600000.SH": {"volume": 200, "avg_cost": 10.0, "available_volume": 200}},
         }
         state_path.write_text(json.dumps(legacy_state), encoding="utf-8")
 

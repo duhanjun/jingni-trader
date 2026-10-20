@@ -14,12 +14,12 @@
 6. 别名映射（cleaned_data → daily, financial → fina_indicator）
 7. 环境变量覆盖阈值
 """
+
 from __future__ import annotations
 
 import os
 import sys
 import importlib.util as ilu
-from unittest import mock
 
 import pytest
 import pandas as pd
@@ -41,8 +41,7 @@ def _load_quality_gate_module():
     需要把 data-engine/scripts 注册为 sys.modules['scripts']，
     使 quality_gate.py 顶层的 `import pandas as pd` 等可解析。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -50,7 +49,8 @@ def _load_quality_gate_module():
     init_py = os.path.join(SCRIPTS_DIR, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[SCRIPTS_DIR],
         )
         pkg = ilu.module_from_spec(spec)
@@ -78,6 +78,7 @@ def _load_quality_gate_module():
 # 辅助：构造合成 DataFrame
 # ============================================================================
 
+
 def _make_daily_df(end_date: str = "20240920", n: int = 5) -> pd.DataFrame:
     """构造 daily 表，最新交易日为 end_date。
 
@@ -86,30 +87,35 @@ def _make_daily_df(end_date: str = "20240920", n: int = 5) -> pd.DataFrame:
     """
     end = pd.Timestamp(end_date)
     dates = pd.date_range(end=end, periods=n)  # 日历日，包含周末
-    return pd.DataFrame({
-        "code": ["600000.SH"] * n,
-        "date": dates,
-        "open": np.linspace(10, 11, n),
-        "high": np.linspace(11, 12, n),
-        "low": np.linspace(9, 10, n),
-        "close": np.linspace(10.5, 11.5, n),
-        "volume": np.arange(100, 100 + n) * 1000,
-    })
+    return pd.DataFrame(
+        {
+            "code": ["600000.SH"] * n,
+            "date": dates,
+            "open": np.linspace(10, 11, n),
+            "high": np.linspace(11, 12, n),
+            "low": np.linspace(9, 10, n),
+            "close": np.linspace(10.5, 11.5, n),
+            "volume": np.arange(100, 100 + n) * 1000,
+        }
+    )
 
 
 def _make_financial_df(n: int = 2) -> pd.DataFrame:
     """构造 fina_indicator 表"""
-    return pd.DataFrame({
-        "code": [f"60000{i}.SH" for i in range(n)],
-        "report_date": ["20240930"] * n,
-        "pe_ttm": [12.5, 8.3][:n],
-        "roe": [15.0, 12.0][:n],
-    })
+    return pd.DataFrame(
+        {
+            "code": [f"60000{i}.SH" for i in range(n)],
+            "report_date": ["20240930"] * n,
+            "pe_ttm": [12.5, 8.3][:n],
+            "roe": [15.0, 12.0][:n],
+        }
+    )
 
 
 # ============================================================================
 # 单元测试
 # ============================================================================
+
 
 @pytest.mark.skill_data_engine
 @pytest.mark.unit
@@ -117,11 +123,11 @@ class TestQualityGateNormal:
     """normal 态：全部通过"""
 
     def test_normal_when_all_core_present_and_freshness_within_5_days(self):
-        """daily 表存在且 freshness ≤ 5 天 → normal"""
+        """daily 表存在且 freshness ≤ 5 个交易日 → normal"""
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        # daily 最新日 20240920，asof 20240925 → freshness 5 天（≤5，normal）
-        df = _make_daily_df(end_date="20240920")
+        # daily 最新日 20240918（周三），asof 20240925 → 交易日龄 5（≤5，normal）
+        df = _make_daily_df(end_date="20240918")
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.mode == "normal"
         assert verdict.freshness_days == 5
@@ -150,11 +156,11 @@ class TestQualityGateDegraded:
     """degraded 态：freshness > 5 天 或 PIT warning"""
 
     def test_degraded_when_freshness_between_6_and_10_days(self):
-        """freshness 6 天（>5 且 ≤10）→ degraded"""
+        """freshness 6 个交易日（>5 且 ≤10）→ degraded"""
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        # daily 最新日 20240919，asof 20240925 → freshness 6 天
-        df = _make_daily_df(end_date="20240919")
+        # daily 最新日 20240917（周二），asof 20240925 → 交易日龄 6
+        df = _make_daily_df(end_date="20240917")
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.mode == "degraded"
         assert verdict.freshness_days == 6
@@ -204,11 +210,11 @@ class TestQualityGateAbort:
         assert "daily" in verdict.missing_core
 
     def test_abort_when_freshness_exceeds_10_days(self):
-        """freshness 11 天（>10）→ abort"""
+        """freshness 11 个交易日（>10）→ abort"""
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        # daily 最新日 20240914，asof 20240925 → freshness 11 天
-        df = _make_daily_df(end_date="20240914")
+        # daily 最新日 20240910（周二），asof 20240925 → 交易日龄 11
+        df = _make_daily_df(end_date="20240910")
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.mode == "abort"
         assert verdict.freshness_days == 11
@@ -221,20 +227,20 @@ class TestQualityGateFreshnessBoundary:
     """freshness 边界测试"""
 
     def test_freshness_exactly_5_days_is_normal(self):
-        """freshness 恰好 5 天 → normal（边界包含）"""
+        """freshness 恰好 5 个交易日 → normal（边界包含）"""
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        df = _make_daily_df(end_date="20240920")
+        df = _make_daily_df(end_date="20240918")
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.freshness_days == 5
         assert verdict.mode == "normal"
 
     def test_freshness_exactly_10_days_is_degraded(self):
-        """freshness 恰好 10 天 → degraded（边界包含，>10 才 abort）"""
+        """freshness 恰好 10 个交易日 → degraded（边界包含，>10 才 abort）"""
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        # daily 最新日 20240915，asof 20240925 → freshness 10 天
-        df = _make_daily_df(end_date="20240915")
+        # daily 最新日 20240911（周三），asof 20240925 → 交易日龄 10
+        df = _make_daily_df(end_date="20240911")
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.freshness_days == 10
         assert verdict.mode == "degraded"
@@ -290,16 +296,16 @@ class TestQualityGateEnvOverride:
     """环境变量覆盖阈值测试"""
 
     def test_env_override_freshness_abort_days(self, monkeypatch):
-        """QUANT_QUALITY_GATE_FRESHNESS_ABORT_DAYS=3 → freshness 5 天触发 abort"""
+        """QUANT_QUALITY_GATE_FRESHNESS_ABORT_DAYS=3 → freshness 4 个交易日触发 abort"""
         monkeypatch.setenv("QUANT_QUALITY_GATE_FRESHNESS_ABORT_DAYS", "3")
         monkeypatch.setenv("QUANT_QUALITY_GATE_FRESHNESS_DEGRADED_DAYS", "1")
         mod = _load_quality_gate_module()
         gate = mod.DataQualityGate(core_required=["daily"])
-        df = _make_daily_df(end_date="20240920")
-        # freshness 5 天 > abort 阈值 3 天 → abort
+        df = _make_daily_df(end_date="20240919")
+        # freshness 4 个交易日 > abort 阈值 3 → abort
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         assert verdict.mode == "abort"
-        assert verdict.freshness_days == 5
+        assert verdict.freshness_days == 4
 
     def test_constructor_override_takes_priority(self, monkeypatch):
         """构造函数参数优先于环境变量"""
@@ -330,8 +336,12 @@ class TestQualityGateVerdictToDict:
         verdict = gate.check(tables={"daily": df}, asof="20240925")
         d = verdict.to_dict()
         assert set(d.keys()) == {
-            "mode", "missing_core", "missing_optional",
-            "freshness_days", "pit_warnings", "reason",
+            "mode",
+            "missing_core",
+            "missing_optional",
+            "freshness_days",
+            "pit_warnings",
+            "reason",
         }
         assert d["mode"] == "normal"
         assert isinstance(d["missing_core"], list)

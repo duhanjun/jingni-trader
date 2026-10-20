@@ -10,6 +10,7 @@
 - 空 DataFrame → 原样返回
 - 类别覆盖至少 8 类
 """
+
 from __future__ import annotations
 
 import os
@@ -33,7 +34,8 @@ def _setup_pkg(pkg_name: str, pkg_path: str) -> None:
     init_py = os.path.join(pkg_path, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            pkg_name, init_py,
+            pkg_name,
+            init_py,
             submodule_search_locations=[pkg_path],
         )
         pkg = ilu.module_from_spec(spec)
@@ -41,7 +43,8 @@ def _setup_pkg(pkg_name: str, pkg_path: str) -> None:
         spec.loader.exec_module(pkg)
     else:
         spec = ilu.spec_from_file_location(
-            pkg_name, None,
+            pkg_name,
+            None,
             submodule_search_locations=[pkg_path],
         )
         pkg = ilu.module_from_spec(spec)
@@ -54,8 +57,7 @@ def _load_talib_calculator():
     talib_calculator.py 使用了 `from ..base.base_factor_calculator import ...`
     相对导入，因此需要先建立 scripts / scripts.base / scripts.adapters 包层级。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -116,6 +118,7 @@ def _make_fake_talib(func_returns: dict | None = None):
 # 注册表元信息测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestTalibCalculatorRegistry:
@@ -161,13 +164,16 @@ class TestTalibCalculatorRegistry:
     def test_category_coverage_at_least_8(self):
         """注册表覆盖至少 8 个类别"""
         mod = _load_talib_calculator()
-        categories = {
-            entry["category"]
-            for entry in mod.TALIB_FUNCTION_REGISTRY.values()
-        }
+        categories = {entry["category"] for entry in mod.TALIB_FUNCTION_REGISTRY.values()}
         expected = {
-            "overlap", "momentum", "volume", "volatility",
-            "price", "statistic", "cycle", "pattern",
+            "overlap",
+            "momentum",
+            "volume",
+            "volatility",
+            "price",
+            "statistic",
+            "cycle",
+            "pattern",
         }
         assert expected.issubset(categories)
         assert len(categories) >= 8
@@ -176,6 +182,7 @@ class TestTalibCalculatorRegistry:
 # =====================================================================
 # calculate() 行为测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -187,9 +194,7 @@ class TestTalibCalculatorCalculate:
         mod = _load_talib_calculator()
         calc = mod.TalibCalculator()
 
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-04-30"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-04-30")
         n = len(df)
 
         # 替换 talib 为可控 mock
@@ -209,9 +214,7 @@ class TestTalibCalculatorCalculate:
         mod = _load_talib_calculator()
         calc = mod.TalibCalculator()
 
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-04-30"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-04-30")
 
         call_count = [0]
 
@@ -238,9 +241,7 @@ class TestTalibCalculatorCalculate:
         """calculate() 对未知因子抛 ValueError"""
         mod = _load_talib_calculator()
         calc = mod.TalibCalculator()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-02-28"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-02-28")
         with pytest.raises(ValueError, match="不支持的因子"):
             calc.calculate(df, ["unknown_factor_xyz"])
 

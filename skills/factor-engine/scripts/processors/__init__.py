@@ -15,6 +15,7 @@
 - ``correlation_filter``:     CorrelationFilterProcessor（相关性去冗余）
 - ``fusion``:                 FusionProcessor（多因子等权 / IC 加权融合）
 """
+
 from scripts.processors.base import (
     Processor,
     ProcessContext,

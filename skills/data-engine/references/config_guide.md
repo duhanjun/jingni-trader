@@ -9,7 +9,8 @@
 | 变量名 | 描述 | 必需 | 默认值 |
 |--------|------|------|--------|
 | DATA_BACKENDS | 数据源优先级链，逗号分隔 | 否 | "local,westock,baostock,akshare,websearch"（免费链 5 源） |
-| DATA_BACKEND | 单源模式（不降级，与 DATA_BACKENDS 互斥） | 否 | 空 |
+| QUANT_FORCE_REFRESH | 强制刷新：`true/1/yes` 时旁路本地缓存（不看 TTL），主调度器 `--force` 会自动置 1 | 否 | 空 |
+| DATA_BACKEND | （兼容）首选源模式：把该源置顶，**默认链仍追加在后兜底**；仅当 DATA_BACKENDS 未设置时生效。如需严格单源请改用 DATA_BACKENDS=<单个源> | 否 | 空 |
 | ALLOW_SYNTHETIC_FALLBACK | 全部数据源失败时生成模拟数据兜底（默认关闭，需 true 才启用；关闭时显式报错不合成） | 否 | "false" |
 | AUTO_INSTALL_BACKENDS | 数据源依赖缺失时自动 pip install（默认禁用） | 否 | "false" |
 

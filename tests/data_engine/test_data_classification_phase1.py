@@ -26,8 +26,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # ROOT = core/skills/jingni-tech/jingni-trader
 # 仓库根 = ROOT 的上溯 4 级：tests/data_engine -> jingni-trader -> jingni-tech -> skills -> core
 #
-# 主目录布局（d:/codebuddy/jingni-trader）层级更浅，上溯 4 级会越界到盘符根，
-# 使 _shared 路径解析成 `D:\core\ir\...\data_types.py`（不存在）。
+# 注意：主目录布局（d:/codebuddy/jingni-trader）层级更浅，上溯 4 级会越界到盘符根，
+# 使 _shared 路径解析成 `D:\core\ir\...\data_types.py`（不存在）。故改为动态解析，
+# 两棵树（副本树 / 主目录）共用同一份测试文件。
 _DEFAULT_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(ROOT))))
 
 
@@ -65,8 +66,16 @@ REPO_ROOT = _resolve_repo_root()
 DATA_ENGINE_DIR = os.path.join(ROOT, "skills", "data-engine")
 SCRIPTS_DIR = os.path.join(DATA_ENGINE_DIR, "scripts")
 SHARED_DT = os.path.join(
-    REPO_ROOT, "core", "ir", "_shared", "skills", "jingni-trader",
-    "skills", "data-engine", "scripts", "data_types.py",
+    REPO_ROOT,
+    "core",
+    "ir",
+    "_shared",
+    "skills",
+    "jingni-trader",
+    "skills",
+    "data-engine",
+    "scripts",
+    "data_types.py",
 )
 
 
@@ -89,8 +98,20 @@ def dt_mod():
 
 
 def test_total_entries_phase1(dt_mod):
-    """阶段 1 应有 16 项：5 旧 + 11 P0 叶子项。"""
-    assert len(dt_mod.DATA_TYPES) == 16
+    """阶段 1 应有 16 项：5 旧 + 11 P0 叶子项。
+
+    REQ-CITONG-RESUME 第二批迁移前置（2026-09-02）再注册 7 项 westock 可覆盖的
+    data_type（market_breadth / macro_yield_curve / macro_money_rate / macro_event /
+    macro_economic / fx_list / fx_kline）→ 23 项；
+    同日涨停池补数据再注册 1 项 akshare 覆盖的 market_limit_up_pool → 24 项。
+    （注：原 26 项中的 fx_central_parity / macro_cd_yield_curve 两项已于
+    2026-09-26 依 H1 法律闸门裁定移除，故当时注册表规模为 24 项。）
+    REQ-2026-1014 数据域扩展 v1.1（2026-10-14）再注册 5 项（D3 ETF/基金 4 项 +
+    D4 行业/概念成分股 1 项）→ 29 项。
+    本断言是注册表规模的护栏：新增/删除 data_type 必须同步此处，
+    防止「注册了却没人知道」。
+    """
+    assert len(dt_mod.DATA_TYPES) == 30
 
 
 def test_instrument_types_enum():
@@ -167,8 +188,13 @@ def test_default_instrument_types_is_stock(dt_mod):
     """未显式声明时默认含 stock。"""
     dt = dt_mod.DATA_TYPES
     for key in [
-        "basic_stock_list", "basic_stock_info", "basic_adjust_factor",
-        "ref_dividend", "ref_suspend_resume", "ref_locked_shares", "ref_forecast",
+        "basic_stock_list",
+        "basic_stock_info",
+        "basic_adjust_factor",
+        "ref_dividend",
+        "ref_suspend_resume",
+        "ref_locked_shares",
+        "ref_forecast",
     ]:
         assert "stock" in dt[key].instrument_types
 
@@ -189,10 +215,7 @@ def test_shared_copy_synced():
     prod = _load_data_types().DATA_TYPES
     shared_path = os.path.normpath(SHARED_DT)
     if not os.path.exists(shared_path):
-        pytest.skip(
-            f"本树未部署在含 core/ir/_shared 的仓库内（解析路径 {shared_path} 不存在），"
-            "共享层镜像校验不适用"
-        )
+        pytest.skip(f"本树未部署在含 core/ir/_shared 的仓库内（解析路径 {shared_path} 不存在），共享层镜像校验不适用")
     spec = ilu.spec_from_file_location("shared.data_types", shared_path)
     sm = ilu.module_from_spec(spec)
     spec.loader.exec_module(sm)
@@ -201,5 +224,7 @@ def test_shared_copy_synced():
     for k in prod:
         pv, sv = prod[k], shared[k]
         assert (pv.group, pv.instrument_types, pv.method_name) == (
-            sv.group, sv.instrument_types, sv.method_name,
+            sv.group,
+            sv.instrument_types,
+            sv.method_name,
         ), f"值不一致: {k}"

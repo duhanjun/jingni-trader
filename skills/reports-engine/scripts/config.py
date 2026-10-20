@@ -1,9 +1,12 @@
 """
 报告引擎专属配置
 """
+
 import os
 
 _WORK_DIR = os.environ.get("QUANT_WORK_DIR", "./workspace")
+# 别名：兼容其他模块 `from scripts.config import WORK_DIR` 的解析（多 scripts 包共存时的命名统一）
+WORK_DIR = _WORK_DIR
 REPORT_DIR = os.environ.get("REPORT_DIR", os.path.join(_WORK_DIR, "reports"))
 REPORT_TITLE = os.environ.get("REPORT_TITLE", "策略回测报告")
 REPORT_FORMAT = os.environ.get("REPORT_FORMAT", "html")

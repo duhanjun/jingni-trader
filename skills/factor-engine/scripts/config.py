@@ -1,6 +1,7 @@
 """
 因子引擎专属配置
 """
+
 import os
 
 # ── 指标计算后端 ──────────────────────────
@@ -20,8 +21,8 @@ NEUTRALIZE_MARKET_CAP = os.environ.get("NEUTRALIZE_MARKET_CAP", "true").lower() 
 QUANTILES = int(os.environ.get("FACTOR_QUANTILES", 5))
 
 # ── 单因子过滤阈值 ────────────────────────
-MIN_IC = float(os.environ.get("MIN_IC", 0.02))           # 最小|IC|均值
-MIN_IC_IR = float(os.environ.get("MIN_IC_IR", 0.3))      # 最小IC_IR
+MIN_IC = float(os.environ.get("MIN_IC", 0.02))  # 最小|IC|均值
+MIN_IC_IR = float(os.environ.get("MIN_IC_IR", 0.3))  # 最小IC_IR
 MAX_CORRELATION = float(os.environ.get("MAX_CORRELATION", 0.7))  # 因子间最大相关性
 
 # ── 行业分类标准 ──────────────────────────

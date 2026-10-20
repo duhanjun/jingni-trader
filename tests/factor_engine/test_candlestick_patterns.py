@@ -8,6 +8,7 @@
 - summarize_signals() 返回 bullish_count/bearish_count/dominant_signal
 - 空 DataFrame 边界场景
 """
+
 from __future__ import annotations
 
 import os
@@ -18,12 +19,6 @@ from unittest import mock
 import pytest
 import pandas as pd
 import numpy as np
-
-# 本文件触及 talib 原生扩展，归入 heavy 批次以进程隔离运行，默认安全子集跳过，
-# 避免 Windows 原生栈同进程加载竞态段错误（OPEN-2026-0814-13）。
-pytestmark = [
-    pytest.mark.heavy,
-]
 
 from synthetic_data import make_synthetic_daily
 
@@ -38,8 +33,7 @@ def _load_candlestick_patterns():
     candlestick_patterns.py 无相对导入（仅 `import talib`），
     可直接作为顶层模块加载。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -48,9 +42,7 @@ def _load_candlestick_patterns():
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
-    target_path = os.path.join(
-        FACTOR_ENGINE_DIR, "scripts", "patterns", "candlestick_patterns.py"
-    )
+    target_path = os.path.join(FACTOR_ENGINE_DIR, "scripts", "patterns", "candlestick_patterns.py")
     spec = ilu.spec_from_file_location("_fe_candlestick_patterns", target_path)
     mod = ilu.module_from_spec(spec)
     sys.modules["_fe_candlestick_patterns"] = mod
@@ -103,6 +95,7 @@ def _make_fake_talib_with_signal(pattern_names, n, signals_map):
 # 形态定义与枚举
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestPatternDefinitions:
@@ -135,6 +128,7 @@ class TestPatternDefinitions:
 # recognize() 测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestRecognize:
@@ -143,14 +137,10 @@ class TestRecognize:
     def test_recognize_with_all_zeros_returns_empty(self):
         """所有 CDL 函数返回 0 → recognize() 返回空 DataFrame（带列名）"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
 
-        fake_talib = _make_fake_talib_all_zeros(
-            mod.PATTERN_DEFINITIONS.keys(), n
-        )
+        fake_talib = _make_fake_talib_all_zeros(mod.PATTERN_DEFINITIONS.keys(), n)
         mod.talib = fake_talib
 
         recognizer = mod.CandlestickPatternRecognizer()
@@ -158,17 +148,19 @@ class TestRecognize:
         assert isinstance(result, pd.DataFrame)
         assert result.empty
         expected_cols = {
-            "date", "pattern_name", "signal",
-            "chinese_name", "signal_type", "reliability",
+            "date",
+            "pattern_name",
+            "signal",
+            "chinese_name",
+            "signal_type",
+            "reliability",
         }
         assert set(result.columns) == expected_cols
 
     def test_recognize_with_signal_returns_rows(self):
         """有形态命中 → recognize() 返回对应行"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
 
         # CDLHAMMER 在最后一天返回 100
@@ -176,7 +168,8 @@ class TestRecognize:
         hammer_arr[-1] = 100
 
         fake_talib = _make_fake_talib_with_signal(
-            mod.PATTERN_DEFINITIONS.keys(), n,
+            mod.PATTERN_DEFINITIONS.keys(),
+            n,
             {"CDLHAMMER": hammer_arr},
         )
         mod.talib = fake_talib
@@ -199,8 +192,12 @@ class TestRecognize:
         assert isinstance(result, pd.DataFrame)
         assert result.empty
         expected_cols = {
-            "date", "pattern_name", "signal",
-            "chinese_name", "signal_type", "reliability",
+            "date",
+            "pattern_name",
+            "signal",
+            "chinese_name",
+            "signal_type",
+            "reliability",
         }
         assert set(result.columns) == expected_cols
 
@@ -208,6 +205,7 @@ class TestRecognize:
 # =====================================================================
 # recognize_recent() 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -217,9 +215,7 @@ class TestRecognizeRecent:
     def test_recognize_recent_sorted_descending(self):
         """recognize_recent() 按日期降序返回"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
 
         # CDLHAMMER 在多个日期返回信号
@@ -229,7 +225,8 @@ class TestRecognizeRecent:
         hammer_arr[-10] = 100
 
         fake_talib = _make_fake_talib_with_signal(
-            mod.PATTERN_DEFINITIONS.keys(), n,
+            mod.PATTERN_DEFINITIONS.keys(),
+            n,
             {"CDLHAMMER": hammer_arr},
         )
         mod.talib = fake_talib
@@ -246,13 +243,9 @@ class TestRecognizeRecent:
     def test_recognize_recent_empty_when_no_patterns(self):
         """无形态命中 → recognize_recent() 返回空列表"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
-        fake_talib = _make_fake_talib_all_zeros(
-            mod.PATTERN_DEFINITIONS.keys(), n
-        )
+        fake_talib = _make_fake_talib_all_zeros(mod.PATTERN_DEFINITIONS.keys(), n)
         mod.talib = fake_talib
 
         recognizer = mod.CandlestickPatternRecognizer()
@@ -264,6 +257,7 @@ class TestRecognizeRecent:
 # summarize_signals() 测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestSummarizeSignals:
@@ -272,9 +266,7 @@ class TestSummarizeSignals:
     def test_summarize_returns_required_fields(self):
         """summarize_signals() 返回 bullish_count/bearish_count/dominant_signal 等字段"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
 
         # CDLHAMMER (bullish) + CDLSHOOTINGSTAR (bearish)
@@ -284,7 +276,8 @@ class TestSummarizeSignals:
         star_arr[-2] = -100
 
         fake_talib = _make_fake_talib_with_signal(
-            mod.PATTERN_DEFINITIONS.keys(), n,
+            mod.PATTERN_DEFINITIONS.keys(),
+            n,
             {"CDLHAMMER": hammer_arr, "CDLSHOOTINGSTAR": star_arr},
         )
         mod.talib = fake_talib
@@ -303,9 +296,7 @@ class TestSummarizeSignals:
     def test_summarize_dominant_bullish(self):
         """看涨形态多于看跌 → dominant_signal='bullish'"""
         mod = _load_candlestick_patterns()
-        df = make_synthetic_daily(
-            codes=["000001.SZ"], start="2024-01-01", end="2024-03-31"
-        )
+        df = make_synthetic_daily(codes=["000001.SZ"], start="2024-01-01", end="2024-03-31")
         n = len(df)
 
         hammer_arr = np.zeros(n, dtype=int)
@@ -313,7 +304,8 @@ class TestSummarizeSignals:
         hammer_arr[-3] = 100
 
         fake_talib = _make_fake_talib_with_signal(
-            mod.PATTERN_DEFINITIONS.keys(), n,
+            mod.PATTERN_DEFINITIONS.keys(),
+            n,
             {"CDLHAMMER": hammer_arr},
         )
         mod.talib = fake_talib

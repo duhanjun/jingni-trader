@@ -27,8 +27,11 @@ T2-6: 新增 polars 后端
 - 同时控制行业 + 市值
 - 截面最小样本数过滤
 """
+
+from __future__ import annotations
+
 import logging
-from typing import List, Optional
+from typing import List
 
 import numpy as np
 import pandas as pd
@@ -77,7 +80,7 @@ def neutralize_factor(
     mcap_col: str = "lncap",
     industry_col: str = "industry",
     min_count: int = 30,
-    backend: Optional[str] = None,
+    backend: str | None = None,
 ) -> pd.DataFrame:
     """
     向量化因子中性化
@@ -102,19 +105,30 @@ def neutralize_factor(
         return factor_df
 
     from . import resolve_backend
+
     actual = resolve_backend(backend)
     if actual == "polars":
         try:
             return _neutralize_polars(
-                factor_df, factor_names, neutralize_mcap, neutralize_industry,
-                mcap_col, industry_col, min_count,
+                factor_df,
+                factor_names,
+                neutralize_mcap,
+                neutralize_industry,
+                mcap_col,
+                industry_col,
+                min_count,
             )
         except Exception as e:
             logger.warning(f"polars 中性化失败，回退 pandas: {e}")
 
     return _neutralize_pandas(
-        factor_df, factor_names, neutralize_mcap, neutralize_industry,
-        mcap_col, industry_col, min_count,
+        factor_df,
+        factor_names,
+        neutralize_mcap,
+        neutralize_industry,
+        mcap_col,
+        industry_col,
+        min_count,
     )
 
 
@@ -167,9 +181,7 @@ def _neutralize_pandas(
             if n_section < min_count:
                 residuals[mask] = y_all[mask]
                 continue
-            residuals[mask] = _neutralize_section_numpy(
-                y_all[mask], X_all[mask], min_count
-            )
+            residuals[mask] = _neutralize_section_numpy(y_all[mask], X_all[mask], min_count)
 
         result[f"{factor}_neutral"] = residuals
 
@@ -241,9 +253,7 @@ def _neutralize_polars(
         # 通过 _neutralize_polars_groups 按日期分组求解残差
         # 该函数内部使用 numpy.lstsq 求解并通过原始行索引回填，
         # 保证结果顺序与 pandas 版本一致
-        residuals = _neutralize_polars_groups(
-            pdf, x_cols, min_count
-        )
+        residuals = _neutralize_polars_groups(pdf, x_cols, min_count)
 
         result[f"{factor}_neutral"] = residuals
 
@@ -255,7 +265,7 @@ def _neutralize_polars(
 
 
 def _neutralize_polars_groups(
-    pdf: "pl.DataFrame",
+    pdf: pl.DataFrame,
     x_cols: List[str],
     min_count: int,
 ) -> np.ndarray:
@@ -263,7 +273,6 @@ def _neutralize_polars_groups(
 
     返回按原顺序对齐的残差 ndarray。
     """
-    import polars as pl
 
     n_total = pdf.height
     residuals = np.empty(n_total, dtype=float)
@@ -283,10 +292,7 @@ def _neutralize_polars_groups(
             residuals[row_idx] = y
             continue
 
-        X = np.column_stack([
-            np.ones(n),
-            *[sub[f"x{i}"].to_numpy() for i in range(len(x_cols))]
-        ])
+        X = np.column_stack([np.ones(n), *[sub[f"x{i}"].to_numpy() for i in range(len(x_cols))]])
         try:
             beta, _, _, _ = np.linalg.lstsq(X, y, rcond=None)
             residuals[row_idx] = y - X @ beta

@@ -3,6 +3,10 @@
 
 {% block title %}{{ title }}{% endblock %}
 
+{# 导航栏：统一走 common_components.build_nav_bar_html()（由 report_generator 注入），
+   与其余 6 份报告同一实现，不再使用 base.html.j2 的 nav_bar 宏。 #}
+{% block nav %}{{ nav_html | safe }}{% endblock %}
+
 {% block head_css %}
 /* ── 回测报告特有样式 ── */
 .metric-value { font-size: 28px; font-weight: 700; color: #17223b; }
@@ -10,6 +14,8 @@
 .metric-value.positive { color: #ff6768; }
 .metric-value.negative { color: #12a05c; }
 tr:hover { background: #fafafa; }
+{# LLM 深度解读章节：唯一真源 deep_analysis_common.LLM_SECTION_CSS，由 render_page 注入 #}
+{{ llm_section_css | safe }}
 {% endblock %}
 
 {% block content %}
@@ -31,4 +37,20 @@ tr:hover { background: #fafafa; }
 {% if factor_summary_html %}
 <div class="section"><h2>策略因子清单</h2>{{ factor_summary_html | safe }}</div>
 {% endif %}
+
+{% if feature_importance_html %}
+<div class="section"><h2>模型特征重要性</h2>{{ feature_importance_html | safe }}</div>
+{% endif %}
+
+{% if deep_html %}
+{{ deep_html | safe }}
+{% endif %}
+
+<div class="section follow-up-section">
+    <h2>后续关注建议</h2>
+    <ul class="follow-up-list">
+        <li>回测绩效基于历史数据，存在过拟合与样本外衰减风险，不代表未来收益。</li>
+        <li>本报告由 AI 自动生成，仅用于策略研究，不构成任何投资建议。</li>
+    </ul>
+</div>
 {% endblock %}

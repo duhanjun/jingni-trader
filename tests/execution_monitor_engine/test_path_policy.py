@@ -14,6 +14,7 @@
 - git status 解析
 - guard_llm_write 触碰 frozen core raise
 """
+
 from __future__ import annotations
 
 import json
@@ -21,7 +22,6 @@ import os
 import sys
 import subprocess
 import importlib.util as ilu
-from unittest import mock
 
 import pytest
 
@@ -48,8 +48,7 @@ SCRIPTS_DIR = os.path.join(EXEC_ENGINE_DIR, "scripts")
 
 def _load_path_policy_module():
     """显式加载 execution-monitor-engine/scripts/path_policy.py 为独立模块。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -57,7 +56,8 @@ def _load_path_policy_module():
     init_py = os.path.join(SCRIPTS_DIR, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[SCRIPTS_DIR],
         )
         pkg = ilu.module_from_spec(spec)
@@ -83,6 +83,7 @@ def _load_path_policy_module():
 # ============================================================================
 # 单元测试：validate_changed_paths
 # ============================================================================
+
 
 @pytest.mark.skill_execution_monitor_engine
 @pytest.mark.unit
@@ -113,15 +114,30 @@ class TestValidateChangedPaths:
         assert "valid.txt" not in violations
 
     def test_absolute_path_is_violation(self):
-        """绝对路径违规"""
+        """绝对路径违规（样本按平台生成，避免 Linux CI 上空断言）。
+
+        原样本硬编码 ``C:\\Windows\\system32``：该串只有在 Windows 上才是绝对路径，
+        POSIX 的 ``os.path.isabs`` 不认盘符，实现里额外检查的 ``startswith("/")``
+        与 ``startswith("\\\\")`` 也都命中不了它 —— 于是这条断言在 Linux CI 上
+        **必然失败**（不是"被测代码有问题"，而是样本在该平台根本不是绝对路径）。
+
+        改法：**两种绝对形态都断言**，第二种取当前平台真正成立的形态
+        （Windows 盘符 / POSIX 的 UNC 前缀），故任一平台上都有两个不同形态的
+        绝对路径样本参与校验，断言强度不低于原版。
+        """
         mod = _load_path_policy_module()
+        unix_abs = "/etc/passwd"  # 实现额外认 startswith("/")，跨平台生效
+        # 平台原生绝对形态：Windows 盘符 ↔ POSIX 的 UNC 前缀（实现认 startswith("\\")）
+        native_abs = "C:\\Windows\\system32" if os.name == "nt" else "\\\\server\\share\\file.txt"
+
         violations = mod.validate_changed_paths(
-            changed=["/etc/passwd", "C:\\Windows\\system32", "valid.txt"],
+            changed=[unix_abs, native_abs, "valid.txt"],
             allowed=None,
             forbidden=[],
         )
-        assert "/etc/passwd" in violations
-        assert "C:\\Windows\\system32" in violations
+        assert unix_abs in violations
+        assert native_abs in violations
+        assert "valid.txt" not in violations
 
     def test_parent_dir_reference_is_violation(self):
         """含 ../ 的路径违规"""
@@ -173,6 +189,7 @@ class TestValidateChangedPaths:
 # ============================================================================
 # 单元测试：GitChangeTracker
 # ============================================================================
+
 
 @pytest.mark.skill_execution_monitor_engine
 @pytest.mark.unit
@@ -234,6 +251,7 @@ class TestGitChangeTracker:
 # 单元测试：guard_llm_write
 # ============================================================================
 
+
 @pytest.mark.skill_execution_monitor_engine
 @pytest.mark.unit
 class TestGuardLlmWrite:
@@ -276,6 +294,7 @@ class TestGuardLlmWrite:
 # 单元测试：audit_path_violation
 # ============================================================================
 
+
 @pytest.mark.skill_execution_monitor_engine
 @pytest.mark.unit
 class TestAuditPathViolation:
@@ -293,7 +312,7 @@ class TestAuditPathViolation:
         )
         log_path = os.path.join(audit_dir, "path_violations.jsonl")
         assert os.path.exists(log_path)
-        with open(log_path, "r", encoding="utf-8") as f:
+        with open(log_path, encoding="utf-8") as f:
             entry = json.loads(f.readline())
         assert entry["violator"] == "reports-engine"
         assert entry["violations"] == ["engine.py"]

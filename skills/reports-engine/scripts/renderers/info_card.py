@@ -1,4 +1,5 @@
 """信息卡片渲染器"""
+
 import logging
 from typing import Dict, Any
 
@@ -22,6 +23,6 @@ def render_info_card(factor_values: Dict[str, Any], hint: str = "") -> str:
         formatted = str(val) if val is not None else "—"
         rows.append(f'<tr><td class="info-label">{label}</td><td class="info-value">{formatted}</td></tr>')
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     table_html = f'<table class="info-table">{"".join(rows)}</table>'
-    return f'{hint_html}{table_html}'
+    return f"{hint_html}{table_html}"

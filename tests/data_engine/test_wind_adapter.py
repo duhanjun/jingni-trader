@@ -9,6 +9,7 @@
 
 设计：用 unittest.mock 注入假的 WindPy 模块，验证适配器调用 wsd 的参数。
 """
+
 from __future__ import annotations
 
 import os
@@ -40,7 +41,8 @@ def _load_wind_adapter(monkeypatch):
     # 注册 data-engine/scripts 为 scripts 包
     init_py = os.path.join(SCRIPTS_DIR, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[SCRIPTS_DIR],
     )
     pkg = ilu.module_from_spec(spec)
@@ -68,24 +70,29 @@ def _load_wind_adapter(monkeypatch):
 # 辅助：构造 Wind wsd 返回的 DataFrame
 # ============================================================================
 
+
 def _make_wsd_df(symbol: str, n: int = 5) -> pd.DataFrame:
     """构造 Wind wsd 返回的 DataFrame（列名大写，index 是日期）。"""
     dates = pd.bdate_range("2024-01-01", periods=n)
-    df = pd.DataFrame({
-        "OPEN": np.linspace(10, 11, n),
-        "HIGH": np.linspace(11, 12, n),
-        "LOW": np.linspace(9, 10, n),
-        "CLOSE": np.linspace(10.5, 11.5, n),
-        "VOLUME": np.arange(100, 100 + n) * 1000,
-        "AMT": np.arange(200, 200 + n) * 1000,
-        "OI": [np.nan] * n,
-    }, index=dates)
+    df = pd.DataFrame(
+        {
+            "OPEN": np.linspace(10, 11, n),
+            "HIGH": np.linspace(11, 12, n),
+            "LOW": np.linspace(9, 10, n),
+            "CLOSE": np.linspace(10.5, 11.5, n),
+            "VOLUME": np.arange(100, 100 + n) * 1000,
+            "AMT": np.arange(200, 200 + n) * 1000,
+            "OI": [np.nan] * n,
+        },
+        index=dates,
+    )
     return df
 
 
 # ============================================================================
 # 测试用例
 # ============================================================================
+
 
 class TestWindAdapterInit:
     """WindAdapter 初始化测试"""
@@ -129,8 +136,21 @@ class TestWindAdapterGetDaily:
 
         assert not df.empty
         # 验证标准 schema 列存在
-        required_cols = {"code", "date", "open", "high", "low", "close", "volume", "amount",
-                         "pre_close", "change_pct", "is_st", "is_limit_up", "is_limit_down"}
+        required_cols = {
+            "code",
+            "date",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "amount",
+            "pre_close",
+            "change_pct",
+            "is_st",
+            "is_limit_up",
+            "is_limit_down",
+        }
         assert required_cols.issubset(set(df.columns))
         assert (df["code"] == symbol).all()
         assert len(df) == 5
@@ -157,12 +177,15 @@ class TestWindAdapterGetDaily:
         # 验证 usedf=True
         assert kwargs["usedf"] is True
 
-    @pytest.mark.parametrize("adjust,expected_price_adj", [
-        ("hfq", "B"),   # 后复权 -> Back
-        ("qfq", "F"),   # 前复权 -> Front
-        ("none", "U"), # 不复权 -> Unadjusted
-        ("", "U"),
-    ])
+    @pytest.mark.parametrize(
+        "adjust,expected_price_adj",
+        [
+            ("hfq", "B"),  # 后复权 -> Back
+            ("qfq", "F"),  # 前复权 -> Front
+            ("none", "U"),  # 不复权 -> Unadjusted
+            ("", "U"),
+        ],
+    )
     def test_get_daily_adjust_maps_to_price_adj(self, monkeypatch, adjust, expected_price_adj):
         mod, fake_w = _load_wind_adapter(monkeypatch)
         adapter = mod.WindAdapter()
@@ -221,16 +244,19 @@ class TestWindAdapterOtherMethods:
         adapter = mod.WindAdapter()
 
         # wss 返回 (ErrorCode, DataFrame)
-        wss_df = pd.DataFrame({
-            "SEC_NAME": ["浦发银行"],
-            "INDUSTRY": ["银行"],
-            "PE_TTM": [5.2],
-            "PB": [0.6],
-            "PS_TTM": [1.8],
-            "DV_RATIO": [5.0],
-            "ROE": [12.0],
-            "ROA": [0.8],
-        }, index=["600000.SH"])
+        wss_df = pd.DataFrame(
+            {
+                "SEC_NAME": ["浦发银行"],
+                "INDUSTRY": ["银行"],
+                "PE_TTM": [5.2],
+                "PB": [0.6],
+                "PS_TTM": [1.8],
+                "DV_RATIO": [5.0],
+                "ROE": [12.0],
+                "ROA": [0.8],
+            },
+            index=["600000.SH"],
+        )
         fake_w.wss.return_value = (0, wss_df)
 
         df = adapter.get_financial(["600000.SH"], "20240930", [])

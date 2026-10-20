@@ -5,7 +5,13 @@
 - 自动部署：若子 skill 目录不存在（全新安装），自动从 GitHub 克隆（greenfield 操作，无用户数据风险）
 - 检测到落后时输出提示信息（INFO 日志），告知用户手动执行 git pull
 - 失败静默降级（debug 日志），不阻断主流程
-- 24h 内只查一次（靠 skill-sync.yml 的 last_check 缓存）
+- 24h 内只查一次（靠**旁路状态文件** runtime/skill_sync_state.json 的 last_check 缓存）
+
+⚠ 2026-08-30 变更：last_check 时间戳**不再写回 skill-sync.yml**。
+  原实现每次引擎实例化都改写该 yml，而 yml 纳入版本控制 →
+  「跑一次引擎，脏一个版本控制文件」，已两次人工还原，且并行作业下会污染他人 commit。
+  现改写到 runtime/skill_sync_state.json（运行态、不受版本控制），
+  节流语义完全保留，版本控制 diff 归零。详见文件内「节流时间戳外置」注释。
 
 触发点：
 - jingni-trader：engine.py 的 MasterEngine.__init__
@@ -19,10 +25,15 @@ skill-sync.yml 字段：
     repo: duhanjun/jingni-trader       # GitHub 仓库（owner/repo）
     branch: main                        # 跟踪分支
     local_commit: a1b2c3d4...           # 上次同步到的 commit SHA
-    last_check: 2026-07-24T17:00:00Z    # 上次检查时间（用于 24h 节流）
+    last_check: 2026-07-24T17:00:00Z    # 上次检查时间（**静态默认值**，仅当旁路
+                                        #   状态文件缺失时作为兜底；运行期不再回写）
     update_policy: auto                 # auto | disabled
     check_interval_hours: 24             # 检查间隔
+
+旁路节流状态（2026-08-30 起，不受版本控制）：
+    runtime/skill_sync_state.json  → {"last_check": "2026-08-30T04:31:00+00:00"}
 """
+
 from __future__ import annotations
 
 import os
@@ -32,7 +43,7 @@ import logging
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 try:
     import yaml
@@ -47,12 +58,67 @@ _DEFAULT_INTERVAL_HOURS = 24
 # 进程内标志：避免同进程多次 import 触发重复检查
 _SYNC_DONE: bool = False
 
+# ── 节流时间戳外置（2026-08-30）────────────────────────────────────────────
+# 事故：MasterEngine.__init__ 每次实例化都调 sync_all()，后者把 last_check 写回
+# skill-sync.yml —— 一个**纳入版本控制**的文件。结果是「跑一次引擎，脏一个版本
+# 控制文件」，本次已两次人工还原，且会污染他人 commit（并行作业下极易夹带）。
+#
+# 选项对比：
+#   A. last_check 只内存更新、不落盘
+#      ✗ 节流失效：进程内已有 _SYNC_DONE 兜底，但**跨进程**节流会完全消失——
+#        每次新进程都重新打 GitHub API，正是 last_check 存在的唯一理由。
+#   B. 把 last_check 移到不受版本控制的旁路文件（**采用**）
+#      ✓ 节流语义 100% 保留（跨进程仍生效）
+#      ✓ 版本控制文件不再被运行改写，diff 归零
+#      ✓ skill-sync.yml 保留 last_check 字段作**静态默认值**（人工/首次安装
+#        时写入仍有效），不被删、不破坏既有解析与测试
+#
+# 旁路文件落在 runtime/（纯运行态，已是全仓约定的运行态落点，且 A→B 镜像
+# 脚本的 EXCLUDE_SEGMENTS 已剔除 runtime，不会污染共享层）。
+# 旧文件兜底读：迁移期已存在的 last_check 仍被尊重，不会一迁移就全员重查。
+STATE_DIRNAME = "runtime"
+STATE_FILENAME = "skill_sync_state.json"
+
+
+def _state_path(skill_root: str) -> str:
+    """节流状态旁路文件路径（skill_root/runtime/skill_sync_state.json）。"""
+    return os.path.join(skill_root, STATE_DIRNAME, STATE_FILENAME)
+
+
+def _read_throttle(skill_root: str) -> str:
+    """读取旁路节流时间戳；缺失/损坏返回空串（视为「从未检查」，不报错）。
+
+    刻意吞掉所有异常：节流只是优化，读不到顶多多查一次 GitHub，
+    绝不能因一个状态文件拖垮引擎启动。
+    """
+    path = _state_path(skill_root)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return str(data.get("last_check") or "")
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    return ""
+
+
+def _write_throttle(skill_root: str, stamp: str) -> None:
+    """写入旁路节流时间戳；失败仅 debug 日志，不抛、不阻断。"""
+    path = _state_path(skill_root)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"last_check": stamp}, f)
+    except OSError as e:
+        logger.debug(f"写入节流状态失败（不影响主流程）: {path}: {e}")
+
 
 # ============================================================================
 # 元数据读写
 # ============================================================================
 
-def _read_meta(skill_root: str) -> Optional[Dict[str, Any]]:
+
+def _read_meta(skill_root: str) -> Dict[str, Any] | None:
     """读取 skill-sync.yml。"""
     meta_path = os.path.join(skill_root, "skill-sync.yml")
     if not os.path.exists(meta_path):
@@ -61,7 +127,7 @@ def _read_meta(skill_root: str) -> Optional[Dict[str, Any]]:
         logger.debug("PyYAML 未安装，跳过 skill 版本检查")
         return None
     try:
-        with open(meta_path, "r", encoding="utf-8") as f:
+        with open(meta_path, encoding="utf-8") as f:
             meta = yaml.safe_load(f) or {}
         if not meta.get("repo"):
             logger.debug("skill-sync.yml 缺少 repo 字段，跳过版本检查")
@@ -73,7 +139,12 @@ def _read_meta(skill_root: str) -> Optional[Dict[str, Any]]:
 
 
 def _write_meta(skill_root: str, meta: Dict[str, Any]) -> None:
-    """更新 skill-sync.yml 的 last_check 字段（仅此一字段，不修改其他）。"""
+    """**已废弃**：写回 skill-sync.yml 的 last_check——现由旁路状态文件承担。
+
+    2026-08-30 起不再调用（详见文件头「节流时间戳外置」）：写版本控制文件
+    会造成「运行即产生 diff」。保留本函数仅为兼容外部可能存在的调用，
+    且**保留 last_check 字段**以兼容既有解析；新代码一律走 ``_write_throttle``。
+    """
     if yaml is None:
         return
     meta_path = os.path.join(skill_root, "skill-sync.yml")
@@ -88,12 +159,16 @@ def _write_meta(skill_root: str, meta: Dict[str, Any]) -> None:
 # GitHub API
 # ============================================================================
 
-def _http_get(url: str, timeout: int = 15) -> Optional[bytes]:
+
+def _http_get(url: str, timeout: int = 15) -> bytes | None:
     """简单 HTTP GET，失败返回 None。"""
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "skill-sync-check/1.0",
-        "Accept": "application/vnd.github+json",
-    })
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "skill-sync-check/1.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
@@ -106,7 +181,7 @@ def _http_get(url: str, timeout: int = 15) -> Optional[bytes]:
         return None
 
 
-def _check_remote_latest(repo: str, branch: str) -> Optional[Tuple[str, str]]:
+def _check_remote_latest(repo: str, branch: str) -> Tuple[str, str] | None:
     """查 GitHub 远程最新 commit。
 
     Returns:
@@ -132,8 +207,12 @@ def _check_remote_latest(repo: str, branch: str) -> Optional[Tuple[str, str]]:
 # 是否跳过检查
 # ============================================================================
 
-def _should_skip(meta: Dict[str, Any], force: bool = False) -> bool:
-    """是否跳过本次版本检查。"""
+
+def _should_skip(meta: Dict[str, Any], force: bool = False, skill_root: str = "") -> bool:
+    """是否跳过本次版本检查。
+
+    ``skill_root`` 用于定位旁路节流状态文件；为空时退化为只读 yml 静态字段。
+    """
     if force:
         return False
 
@@ -143,7 +222,10 @@ def _should_skip(meta: Dict[str, Any], force: bool = False) -> bool:
         return True
 
     # 检查间隔节流
-    last_check = meta.get("last_check", "")
+    # 取值优先级（2026-08-30）：旁路状态文件 > skill-sync.yml 静态字段。
+    # 旁路优先是因为它才是运行期真实时间戳；yml 里的 last_check 退化为
+    # 「首次安装/人工预设的静态默认值」，保证老安装迁移后不会立刻重查。
+    last_check = (_read_throttle(skill_root) if skill_root else "") or meta.get("last_check", "")
     interval = int(meta.get("check_interval_hours", _DEFAULT_INTERVAL_HOURS))
     if last_check:
         try:
@@ -151,9 +233,7 @@ def _should_skip(meta: Dict[str, Any], force: bool = False) -> bool:
             now_dt = datetime.now(timezone.utc)
             elapsed_hours = (now_dt - last_dt).total_seconds() / 3600
             if elapsed_hours < interval:
-                logger.debug(
-                    f"距上次检查仅 {elapsed_hours:.1f}h（< {interval}h），跳过"
-                )
+                logger.debug(f"距上次检查仅 {elapsed_hours:.1f}h（< {interval}h），跳过")
                 return True
         except Exception:
             pass  # 时间格式异常 → 不跳过，继续检查
@@ -164,6 +244,7 @@ def _should_skip(meta: Dict[str, Any], force: bool = False) -> bool:
 # ============================================================================
 # 主入口：只检测、不修改用户文件
 # ============================================================================
+
 
 def _check_one(skill_root: str, force: bool = False) -> Dict[str, Any]:
     """检查单个 skill 目录的版本状态。
@@ -185,7 +266,7 @@ def _check_one(skill_root: str, force: bool = False) -> Dict[str, Any]:
             "message": "no skill-sync.yml or invalid metadata",
         }
 
-    if _should_skip(meta, force=force):
+    if _should_skip(meta, force=force, skill_root=skill_root):
         return {
             "status": "skipped",
             "message": "skip policy or recent check",
@@ -197,10 +278,12 @@ def _check_one(skill_root: str, force: bool = False) -> Dict[str, Any]:
 
     # 查远程最新 commit
     remote = _check_remote_latest(repo, branch)
+    stamp = datetime.now(timezone.utc).isoformat()
     if not remote:
-        # 网络失败：更新 last_check 避免短时间反复重试
-        meta["last_check"] = datetime.now(timezone.utc).isoformat()
-        _write_meta(skill_root, meta)
+        # 网络失败：更新节流时间戳避免短时间反复重试
+        # 写旁路状态文件（**不写** skill-sync.yml —— 否则运行即产生版本控制 diff）
+        _write_throttle(skill_root, stamp)
+        meta["last_check"] = stamp  # 仅内存更新，供本次返回值自洽
         return {
             "status": "failed",
             "message": f"remote check failed for {repo}",
@@ -208,9 +291,9 @@ def _check_one(skill_root: str, force: bool = False) -> Dict[str, Any]:
 
     remote_sha, remote_date = remote
 
-    # 更新 last_check（仅此一字段）
-    meta["last_check"] = datetime.now(timezone.utc).isoformat()
-    _write_meta(skill_root, meta)
+    # 更新节流时间戳：落旁路状态文件，yml 文件保持零改动
+    _write_throttle(skill_root, stamp)
+    meta["last_check"] = stamp  # 仅内存更新，不回写 yml
 
     if remote_sha == local_commit:
         return {
@@ -316,9 +399,12 @@ def ensure_skill(project_root: str, skill_name: str) -> Dict[str, Any]:
 
     try:
         import subprocess
+
         result = subprocess.run(
             ["git", "clone", "--depth", "1", "--branch", branch, clone_url, skill_dir],
-            capture_output=True, text=True, timeout=120,
+            capture_output=True,
+            text=True,
+            timeout=120,
             cwd=os.path.join(project_root, "skills"),
         )
         if result.returncode != 0:
@@ -362,7 +448,7 @@ def _update_local_commit_after_clone(skill_dir: str, repo: str, branch: str) -> 
     try:
         if yaml is None:
             return
-        with open(meta_path, "r", encoding="utf-8") as f:
+        with open(meta_path, encoding="utf-8") as f:
             meta = yaml.safe_load(f) or {}
         meta["local_commit"] = sha
         meta["local_commit_date"] = date
@@ -377,17 +463,18 @@ def _update_local_commit_after_clone(skill_dir: str, repo: str, branch: str) -> 
 # CLI 入口
 # ============================================================================
 
+
 def _main() -> int:
     """命令行入口：python scripts/skill_sync.py [--force] [skill_root]
 
-    仅检查版本状态，输出提示信息。不修改任何文件（除了 skill-sync.yml 的 last_check 字段）。
+    仅检查版本状态，输出提示信息。不修改 skill-sync.yml；
+    节流时间戳写到不受版本控制的 runtime/skill_sync_state.json。
     """
     import argparse
+
     parser = argparse.ArgumentParser(description="skill 版本检查工具（只检测、不修改）")
-    parser.add_argument("skill_root", nargs="?", default=None,
-                        help="skill 根目录（默认为脚本所在目录的父目录）")
-    parser.add_argument("--force", action="store_true",
-                        help="强制检查（忽略 24h 缓存）")
+    parser.add_argument("skill_root", nargs="?", default=None, help="skill 根目录（默认为脚本所在目录的父目录）")
+    parser.add_argument("--force", action="store_true", help="强制检查（忽略 24h 缓存）")
     args = parser.parse_args()
 
     if args.skill_root:

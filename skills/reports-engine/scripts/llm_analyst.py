@@ -15,8 +15,11 @@ LLM 分析师模块（借鉴 TradingAgents 源码设计）
 - LLM 调用在 reports-engine 内部完成（llm_client.py），skill 运行即 agent 调用
 - Schema 用 dataclass 而非 Pydantic（减少依赖，agent 端可自由解析）
 """
-from dataclasses import dataclass, field
-from typing import Dict, Optional, List, Any
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Any
 from enum import Enum
 
 
@@ -25,8 +28,10 @@ from enum import Enum
 # 借鉴 TradingAgents schemas.py：结构化摘要字段 + 详细叙事字段
 # ================================================================
 
+
 class TrendDirection(str, Enum):
     """趋势方向（借鉴 SentimentBand 的枚举模式）"""
+
     BULLISH = "看涨"
     BEARISH = "看跌"
     SIDEWAYS = "震荡"
@@ -34,6 +39,7 @@ class TrendDirection(str, Enum):
 
 class ConfidenceLevel(str, Enum):
     """置信度等级"""
+
     HIGH = "高"
     MEDIUM = "中"
     LOW = "低"
@@ -41,6 +47,7 @@ class ConfidenceLevel(str, Enum):
 
 class ValuationLevel(str, Enum):
     """估值水平"""
+
     UNDERVALUED = "低估"
     FAIR = "合理"
     PREMIUM = "偏高"
@@ -57,33 +64,34 @@ class TechnicalAnalysisReport:
 
     扩展 A 股特色字段：资金面/龙虎榜/涨跌停分析。
     """
+
     # 结构化摘要（机器可解析，便于后续回测/审计）
-    trend_direction: str          # 整体趋势方向：看涨/看跌/震荡
-    trend_confidence: str         # 趋势判断置信度：高/中/低
-    technical_score: float        # 技术面综合评分 0-100
+    trend_direction: str  # 整体趋势方向：看涨/看跌/震荡
+    trend_confidence: str  # 趋势判断置信度：高/中/低
+    technical_score: float  # 技术面综合评分 0-100
 
     # 详细叙事（人类可读）
-    overall_assessment: str       # 整体技术面评估（1-2句概括）
-    trend_analysis: str           # 多周期趋势分析（日/周/月线共振与背离）
-    indicator_analysis: str       # 技术指标信号解读（MACD/RSI/KDJ/BOLL逐项分析）
-    key_levels: str               # 关键价位分析（支撑/阻力的有效性及突破方向）
-    risk_signals: str             # 风险信号（背离/超买超卖/量价异常）
-    short_term_outlook: str       # 短期展望（1-2周方向判断及关键观察点）
+    overall_assessment: str  # 整体技术面评估（1-2句概括）
+    trend_analysis: str  # 多周期趋势分析（日/周/月线共振与背离）
+    indicator_analysis: str  # 技术指标信号解读（MACD/RSI/KDJ/BOLL逐项分析）
+    key_levels: str  # 关键价位分析（支撑/阻力的有效性及突破方向）
+    risk_signals: str  # 风险信号（背离/超买超卖/量价异常）
+    short_term_outlook: str  # 短期展望（1-2周方向判断及关键观察点）
 
     # A 股特色字段（可选；数据缺失时为空字符串）
-    capital_flow_analysis: str = ""       # 资金面分析（主力资金/北向资金动向）
-    dragon_tiger_analysis: str = ""       # 龙虎榜分析（机构席位、营业部动向）
-    price_limit_analysis: str = ""        # 涨跌停分析（近期涨跌停、封板强度）
+    capital_flow_analysis: str = ""  # 资金面分析（主力资金/北向资金动向）
+    dragon_tiger_analysis: str = ""  # 龙虎榜分析（机构席位、营业部动向）
+    price_limit_analysis: str = ""  # 涨跌停分析（近期涨跌停、封板强度）
 
     def render_html(self) -> str:
-        """渲染为报告章节 HTML（借鉴 render_sentiment_report 模式）
+        """渲染为报告章节 HTML（归因式，REQ-2026-08-14 方案 A）
 
         输出可直接替换模板中的 <!--LLM_TECHNICAL_ANALYSIS_PLACEHOLDER-->。
+        无评分/趋势/置信度 badge；llm-analysis-body 内 h4 分段一句话结论
+        （模板容器已含 h2 深度解读标题）。
         """
         import html as _html
-        score_color = "positive" if self.technical_score >= 60 else (
-            "negative" if self.technical_score < 40 else ""
-        )
+
         # A 股特色章节（仅在 LLM 生成内容时渲染）
         optional_sections = []
         if self.capital_flow_analysis:
@@ -103,15 +111,8 @@ class TechnicalAnalysisReport:
             )
         optional_html = "\n            ".join(optional_sections)
         return f"""
-        <div class="llm-analysis-header">
-            <span class="llm-badge llm-badge-{score_color}">
-                技术评分 {self.technical_score:.0f}
-            </span>
-            <span class="llm-badge">趋势：{self.trend_direction}</span>
-            <span class="llm-badge">置信度：{self.trend_confidence}</span>
-        </div>
         <div class="llm-analysis-body">
-            <h4>整体评估</h4>
+            <h4>总体评价</h4>
             <p>{_html.escape(self.overall_assessment)}</p>
             <h4>多周期趋势分析</h4>
             <p>{_html.escape(self.trend_analysis)}</p>
@@ -119,7 +120,7 @@ class TechnicalAnalysisReport:
             <p>{_html.escape(self.indicator_analysis)}</p>
             <h4>关键价位分析</h4>
             <p>{_html.escape(self.key_levels)}</p>
-            <h4>风险信号</h4>
+            <h4>风险评估</h4>
             <p>{_html.escape(self.risk_signals)}</p>
             <h4>短期展望</h4>
             <p>{_html.escape(self.short_term_outlook)}</p>
@@ -133,41 +134,38 @@ class FundamentalAnalysisReport:
 
     扩展 A 股特色字段：股东结构、行业景气度、投资评级。
     """
+
     # 结构化摘要
-    valuation_level: str          # 估值水平：低估/合理/偏高/高估
-    fundamental_score: float      # 基本面综合评分 0-100
+    valuation_level: str  # 估值水平：低估/合理/偏高/高估
+    fundamental_score: float  # 基本面综合评分 0-100
     investment_rating: str = "—"  # 投资评级：买入/增持/中性/减持/卖出
 
     # 详细叙事
-    overall_assessment: str = ""       # 整体基本面评估
-    valuation_analysis: str = ""       # 估值分析（PE/PB分位解读，与历史/同业对比）
-    profitability_analysis: str = ""   # 盈利能力分析（ROE/毛利率拆解与质量评估）
-    growth_analysis: str = ""          # 成长性分析（营收/利润增速趋势与可持续性）
-    risk_factors: str = ""             # 风险因素（高估值/业绩下滑/行业拐点/竞争加剧）
+    overall_assessment: str = ""  # 整体基本面评估
+    valuation_analysis: str = ""  # 估值分析（PE/PB分位解读，与历史/同业对比）
+    profitability_analysis: str = ""  # 盈利能力分析（ROE/毛利率拆解与质量评估）
+    growth_analysis: str = ""  # 成长性分析（营收/利润增速趋势与可持续性）
+    risk_factors: str = ""  # 风险因素（高估值/业绩下滑/行业拐点/竞争加剧）
 
     # 扩展章节
-    industry_analysis: str = ""        # 行业分析与景气度
+    industry_analysis: str = ""  # 行业分析与景气度
     financial_statement_analysis: str = ""  # 财务报表分析（三大报表关键科目）
-    shareholder_analysis: str = ""     # 股东结构与资本运作（A股特色）
+    shareholder_analysis: str = ""  # 股东结构与资本运作（A股特色）
 
     def render_html(self) -> str:
-        """渲染为报告章节 HTML
+        """渲染为报告章节 HTML（归因式，REQ-2026-08-14 方案 A）
 
         输出可直接替换模板中的 <!--LLM_FUNDAMENTAL_ANALYSIS_PLACEHOLDER-->。
+        无评分/估值/评级 badge；llm-analysis-body 内 h4 分段一句话结论
+        （模板容器已含 h2 深度解读标题）。
         """
         import html as _html
-        score_color = "positive" if self.fundamental_score >= 60 else (
-            "negative" if self.fundamental_score < 40 else ""
-        )
+
         optional_sections = []
         if self.industry_analysis:
-            optional_sections.append(
-                f"<h4>行业分析与景气度</h4><p>{_html.escape(self.industry_analysis)}</p>"
-            )
+            optional_sections.append(f"<h4>行业分析与景气度</h4><p>{_html.escape(self.industry_analysis)}</p>")
         if self.financial_statement_analysis:
-            optional_sections.append(
-                f"<h4>财务报表分析</h4><p>{_html.escape(self.financial_statement_analysis)}</p>"
-            )
+            optional_sections.append(f"<h4>财务报表分析</h4><p>{_html.escape(self.financial_statement_analysis)}</p>")
         if self.shareholder_analysis:
             optional_sections.append(
                 f"<h4>股东结构与资本运作 <span class='llm-tag-a'>A股特色</span></h4>"
@@ -175,15 +173,8 @@ class FundamentalAnalysisReport:
             )
         optional_html = "\n            ".join(optional_sections)
         return f"""
-        <div class="llm-analysis-header">
-            <span class="llm-badge llm-badge-{score_color}">
-                基本面评分 {self.fundamental_score:.0f}
-            </span>
-            <span class="llm-badge">估值：{self.valuation_level}</span>
-            <span class="llm-badge">评级：{_html.escape(self.investment_rating)}</span>
-        </div>
         <div class="llm-analysis-body">
-            <h4>整体评估</h4>
+            <h4>总体评价</h4>
             <p>{_html.escape(self.overall_assessment)}</p>
             <h4>估值分析</h4>
             <p>{_html.escape(self.valuation_analysis)}</p>
@@ -191,7 +182,7 @@ class FundamentalAnalysisReport:
             <p>{_html.escape(self.profitability_analysis)}</p>
             <h4>成长性分析</h4>
             <p>{_html.escape(self.growth_analysis)}</p>
-            <h4>风险因素</h4>
+            <h4>风险评估</h4>
             <p>{_html.escape(self.risk_factors)}</p>
             {optional_html}
         </div>"""
@@ -203,87 +194,90 @@ class FundamentalAnalysisReport:
 
 TECHNICAL_REPORT_SCHEMA = {
     "name": "TechnicalAnalysisReport",
-    "description": "技术面深度分析报告（含 A 股特色字段）",
+    "description": "技术面深度分析报告（含 A 股特色字段；叙事字段输出一句话结论，引用真值数值）",
     "fields": {
         "trend_direction": {
             "type": "string",
             "enum": ["看涨", "看跌", "震荡"],
-            "description": "整体趋势方向"
+            "description": "整体趋势方向（渲染层不输出 badge，方向词并入总体评价句）",
         },
         "trend_confidence": {
             "type": "string",
             "enum": ["高", "中", "低"],
-            "description": "趋势判断置信度"
+            "description": "趋势判断置信度（渲染层不输出 badge）",
         },
         "technical_score": {
             "type": "float",
             "range": [0, 100],
-            "description": "技术面综合评分"
+            "description": "技术面综合评分（内部保留，渲染层不输出 badge）",
         },
-        "overall_assessment": {"type": "string", "description": "整体技术面评估（1-2句概括）"},
-        "trend_analysis": {"type": "string", "description": "多周期趋势分析（日/周/月线共振与背离）"},
-        "indicator_analysis": {"type": "string", "description": "技术指标信号解读（MACD/RSI/KDJ/BOLL逐项分析）"},
-        "key_levels": {"type": "string", "description": "关键价位分析（支撑/阻力的有效性及突破方向）"},
-        "risk_signals": {"type": "string", "description": "风险信号（背离/超买超卖/量价异常）"},
-        "short_term_outlook": {"type": "string", "description": "短期展望（1-2周方向判断及关键观察点）"},
+        "overall_assessment": {"type": "string", "description": "整体技术面评估（1-2句概括，含趋势方向判断）"},
+        "trend_analysis": {"type": "string", "description": "多周期趋势分析（一句话结论，引用均线真值）"},
+        "indicator_analysis": {
+            "type": "string",
+            "description": "技术指标信号解读（一句话结论，引用 MACD/RSI/KDJ/BOLL 真值）",
+        },
+        "key_levels": {"type": "string", "description": "关键价位分析（一句话结论，引用支撑/阻力真值）"},
+        "risk_signals": {"type": "string", "description": "风险信号（一句话结论，背离/超买超卖/量价异常）"},
+        "short_term_outlook": {"type": "string", "description": "短期展望（一句话结论，1-2周方向判断）"},
         "capital_flow_analysis": {
             "type": "string",
             "optional": True,
-            "description": "A 股特色：资金面分析（主力资金/北向资金动向）。数据缺失时填空字符串"
+            "description": "A 股特色：资金面分析（主力资金/北向资金动向）。数据缺失时填空字符串",
         },
         "dragon_tiger_analysis": {
             "type": "string",
             "optional": True,
-            "description": "A 股特色：龙虎榜分析（机构席位、营业部动向）。数据缺失时填空字符串"
+            "description": "A 股特色：龙虎榜分析（机构席位、营业部动向）。数据缺失时填空字符串",
         },
         "price_limit_analysis": {
             "type": "string",
             "optional": True,
-            "description": "A 股特色：涨跌停分析（近期涨跌停、封板强度）。数据缺失时填空字符串"
+            "description": "A 股特色：涨跌停分析（近期涨跌停、封板强度）。数据缺失时填空字符串",
         },
-    }
+    },
 }
 
 FUNDAMENTAL_REPORT_SCHEMA = {
     "name": "FundamentalAnalysisReport",
-    "description": "基本面深度分析报告（含 A 股特色字段）",
+    "description": "基本面深度分析报告（含 A 股特色字段；叙事字段输出一句话结论，引用真值数值）",
     "fields": {
         "valuation_level": {
             "type": "string",
             "enum": ["低估", "合理", "偏高", "高估"],
-            "description": "估值水平"
+            "description": "估值水平（渲染层不输出 badge，估值词并入总体评价/估值分析句）",
         },
         "fundamental_score": {
             "type": "float",
             "range": [0, 100],
-            "description": "基本面综合评分"
+            "description": "基本面综合评分（内部保留，渲染层不输出 badge）",
         },
         "investment_rating": {
             "type": "string",
             "enum": ["买入", "增持", "中性", "减持", "卖出"],
-            "description": "投资评级"
+            "description": "投资评级（渲染层不输出 badge，评级词并入总体评价句）",
         },
-        "overall_assessment": {"type": "string", "description": "整体基本面评估"},
-        "valuation_analysis": {"type": "string", "description": "估值分析（PE/PB分位解读）"},
-        "profitability_analysis": {"type": "string", "description": "盈利能力分析（ROE/毛利率拆解）"},
-        "growth_analysis": {"type": "string", "description": "成长性分析（营收/利润增速趋势）"},
-        "risk_factors": {"type": "string", "description": "风险因素"},
+        "overall_assessment": {"type": "string", "description": "整体基本面评估（1-2句概括，含评级判断）"},
+        "valuation_analysis": {"type": "string", "description": "估值分析（一句话结论，引用 PE/PB 真值）"},
+        "profitability_analysis": {"type": "string", "description": "盈利能力分析（一句话结论，引用 ROE/毛利率真值）"},
+        "growth_analysis": {"type": "string", "description": "成长性分析（一句话结论，引用增速真值）"},
+        "risk_factors": {"type": "string", "description": "风险因素（一句话结论，高估值/业绩下滑/行业拐点/竞争加剧）"},
         "industry_analysis": {
             "type": "string",
             "optional": True,
-            "description": "行业分析与景气度（行业增速、竞争格局、景气周期）"
+            "description": "行业分析与景气度（行业增速、竞争格局、景气周期）",
         },
         "financial_statement_analysis": {
             "type": "string",
             "optional": True,
-            "description": "财务报表分析（三大报表关键科目与盈利质量）"
+            "description": "财务报表分析（三大报表关键科目与盈利质量）",
         },
         "shareholder_analysis": {
             "type": "string",
             "optional": True,
-            "description": "A 股特色：股东结构与资本运作（十大股东、解禁、回购）"
+            "description": "A 股特色：股东结构与资本运作（十大股东、解禁、回购）",
         },
-    }
+    },
 }
 
 
@@ -360,6 +354,7 @@ _FUNDAMENTAL_FACTOR_DESCRIPTIONS = {
 # 借鉴 TradingAgents market_analyst.py 的 system_message 设计
 # ================================================================
 
+
 class TechnicalAnalyst:
     """
     技术面 LLM 分析师
@@ -379,7 +374,7 @@ class TechnicalAnalyst:
     def prepare(
         self,
         ctx: Dict[str, Any],
-        factor_groups: Optional[List[Dict[str, Any]]] = None,
+        factor_groups: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
         """
         准备 prompt，返回 {system_prompt, user_prompt, response_schema}
@@ -435,7 +430,7 @@ class TechnicalAnalyst:
 4. 解读要通俗易懂，面向非专业投资者，避免过多术语堆砌
 5. 明确标注每个判断的依据（如"日线MACD金叉表明短期趋势转强"）
 
-## 技术指标参考（{'模板动态生成' if is_dynamic else '借鉴 TradingAgents market_analyst 指标说明'}）
+## 技术指标参考（{"模板动态生成" if is_dynamic else "借鉴 TradingAgents market_analyst 指标说明"}）
 {indicator_guide}
 {group_analysis_hints}
 ## A 股特色分析要求
@@ -451,16 +446,18 @@ class TechnicalAnalyst:
   "trend_direction": "看涨|看跌|震荡",
   "trend_confidence": "高|中|低",
   "technical_score": 0-100的数字,
-  "overall_assessment": "整体技术面评估（1-2句概括）",
-  "trend_analysis": "多周期趋势分析（日/周/月线共振与背离）",
-  "indicator_analysis": "技术指标信号解读（MACD/RSI/KDJ/BOLL逐项分析）",
-  "key_levels": "关键价位分析（支撑/阻力的有效性及突破方向）",
-  "risk_signals": "风险信号（背离/超买超卖/量价异常）",
-  "short_term_outlook": "短期展望（1-2周方向判断及关键观察点）",
+  "overall_assessment": "整体技术面评估（1-2句概括，含趋势方向判断）",
+  "trend_analysis": "多周期趋势分析（一句话结论，引用均线真值数值）",
+  "indicator_analysis": "技术指标信号解读（一句话结论，引用 MACD/RSI/KDJ/BOLL 真值数值）",
+  "key_levels": "关键价位分析（一句话结论，引用支撑/阻力真值数值）",
+  "risk_signals": "风险信号（一句话结论）",
+  "short_term_outlook": "短期展望（一句话结论）",
   "capital_flow_analysis": "资金面分析，或空字符串",
   "dragon_tiger_analysis": "龙虎榜分析，或空字符串",
   "price_limit_analysis": "涨跌停分析，或空字符串"
 }}
+
+每条叙事字段输出**一句话结论**（引用真值数值 + 判断/建议），不使用【信号】【依据】【动作】标签。
 
 只输出 JSON，不要其他文字。"""
 
@@ -497,9 +494,7 @@ class TechnicalAnalyst:
                             lines.append(f"  信号: {', '.join(sig_types)}")
             resonance = mtf.get("resonance", {}) or {}
             if resonance:
-                lines.append(
-                    f"- 多周期共振: {resonance.get('description', '无明确共振')}"
-                )
+                lines.append(f"- 多周期共振: {resonance.get('description', '无明确共振')}")
             divergences = mtf.get("divergences", []) or []
             if divergences:
                 lines.append("- 检测到的背离信号:")
@@ -546,10 +541,7 @@ class TechnicalAnalyst:
                 lines.append("- 近期形态:")
                 for p in recent[:5]:
                     if isinstance(p, dict):
-                        lines.append(
-                            f"  • {p.get('date', '')} {p.get('type', '')} "
-                            f"({p.get('direction', '')})"
-                        )
+                        lines.append(f"  • {p.get('date', '')} {p.get('type', '')} ({p.get('direction', '')})")
 
         # 支撑阻力
         sr = ctx.get("support_resistance", {}) or {}
@@ -572,8 +564,7 @@ class TechnicalAnalyst:
                 lines.append(f"- 北向资金净流入: {cf.get('north_net_inflow')}")
             if cf.get("main_net_inflow_5d") is not None:
                 lines.append(f"- 5日主力净流入: {cf.get('main_net_inflow_5d')}")
-            if not any(cf.get(k) is not None for k in
-                       ["main_net_inflow", "north_net_inflow", "main_net_inflow_5d"]):
+            if not any(cf.get(k) is not None for k in ["main_net_inflow", "north_net_inflow", "main_net_inflow_5d"]):
                 lines.append("- （资金面数据暂缺）")
 
         # A 股特色：龙虎榜数据
@@ -587,8 +578,7 @@ class TechnicalAnalyst:
                     for r in records[:3]:
                         if isinstance(r, dict):
                             lines.append(
-                                f"  • {r.get('date', '')} 净买入={r.get('net_buy', '—')} "
-                                f"原因={r.get('reason', '—')}"
+                                f"  • {r.get('date', '')} 净买入={r.get('net_buy', '—')} 原因={r.get('reason', '—')}"
                             )
                 if dt.get("institutional_buy") is not None:
                     lines.append(f"- 机构净买入: {dt.get('institutional_buy')}")
@@ -669,6 +659,7 @@ class TechnicalAnalyst:
 # 借鉴 TradingAgents fundamentals_analyst.py 的 system_message 设计
 # ================================================================
 
+
 class FundamentalsAnalyst:
     """
     基本面 LLM 分析师
@@ -686,7 +677,7 @@ class FundamentalsAnalyst:
     def prepare(
         self,
         ctx: Dict[str, Any],
-        factor_groups: Optional[List[Dict[str, Any]]] = None,
+        factor_groups: List[Dict[str, Any]] | None = None,
     ) -> Dict[str, Any]:
         """
         准备 prompt，返回 {system_prompt, user_prompt, response_schema}
@@ -764,15 +755,17 @@ class FundamentalsAnalyst:
   "valuation_level": "低估|合理|偏高|高估",
   "fundamental_score": 0-100的数字,
   "investment_rating": "买入|增持|中性|减持|卖出",
-  "overall_assessment": "整体基本面评估",
-  "valuation_analysis": "估值分析（PE/PB分位解读，与历史/同业对比）",
-  "profitability_analysis": "盈利能力分析（ROE/毛利率拆解与质量评估）",
-  "growth_analysis": "成长性分析（营收/利润增速趋势与可持续性）",
-  "risk_factors": "风险因素（高估值/业绩下滑/行业拐点/竞争加剧）",
+  "overall_assessment": "整体基本面评估（1-2句概括，含评级判断）",
+  "valuation_analysis": "估值分析（一句话结论，引用 PE/PB 真值数值）",
+  "profitability_analysis": "盈利能力分析（一句话结论，引用 ROE/毛利率真值数值）",
+  "growth_analysis": "成长性分析（一句话结论，引用增速真值数值）",
+  "risk_factors": "风险因素（一句话结论，高估值/业绩下滑/行业拐点/竞争加剧）",
   "industry_analysis": "行业分析与景气度，或空字符串",
   "financial_statement_analysis": "财务报表分析，或空字符串",
   "shareholder_analysis": "股东结构与资本运作分析，或空字符串"
 }}
+
+每条叙事字段输出**一句话结论**（引用真值数值 + 判断/建议），不使用【信号】【依据】【动作】标签。
 
 只输出 JSON，不要其他文字。"""
 
@@ -809,10 +802,7 @@ class FundamentalsAnalyst:
         return "\n## 分析要点提示（模板配置）\n" + "\n".join(hints) + "\n"
 
     def _build_identity(self, ctx: Dict) -> str:
-        return (
-            f"标的：{ctx.get('stock_name', '')}（{ctx.get('stock_code', '')}），"
-            f"数据截止 {ctx.get('data_date', '')}"
-        )
+        return f"标的：{ctx.get('stock_name', '')}（{ctx.get('stock_code', '')}），数据截止 {ctx.get('data_date', '')}"
 
     def _build_fundamental_snapshot(self, ctx: Dict) -> str:
         """构建基本面数据真值快照（借鉴 get_fundamentals 工具结果注入）"""
@@ -868,9 +858,17 @@ class FundamentalsAnalyst:
                 lines.append(f"- 竞争格局: {idt.get('competition_level')}")
             if idt.get("outlook"):
                 lines.append(f"- 行业展望: {idt.get('outlook')}")
-            if not any(idt.get(k) for k in
-                       ["prosperity_index", "prosperity_trend", "industry_growth",
-                        "market_share", "competition_level", "outlook"]):
+            if not any(
+                idt.get(k)
+                for k in [
+                    "prosperity_index",
+                    "prosperity_trend",
+                    "industry_growth",
+                    "market_share",
+                    "competition_level",
+                    "outlook",
+                ]
+            ):
                 lines.append("- （行业数据暂缺）")
 
         # 股东结构数据（A股特色）
@@ -884,21 +882,14 @@ class FundamentalsAnalyst:
                     for h in holders[:3]:
                         if isinstance(h, dict):
                             lines.append(
-                                f"  • {h.get('name', '—')} 持股={h.get('ratio', '—')} "
-                                f"变动={h.get('change', '—')}"
+                                f"  • {h.get('name', '—')} 持股={h.get('ratio', '—')} 变动={h.get('change', '—')}"
                             )
                 if sd.get("upcoming_unlock"):
                     uu = sd["upcoming_unlock"]
-                    lines.append(
-                        f"- 近期解禁: 日期={uu.get('unlock_date', '—')} "
-                        f"比例={uu.get('unlock_ratio', '—')}"
-                    )
+                    lines.append(f"- 近期解禁: 日期={uu.get('unlock_date', '—')} 比例={uu.get('unlock_ratio', '—')}")
                 if sd.get("buyback"):
                     bk = sd["buyback"]
-                    lines.append(
-                        f"- 股份回购: 金额={bk.get('amount', '—')} "
-                        f"价格区间={bk.get('price_range', '—')}"
-                    )
+                    lines.append(f"- 股份回购: 金额={bk.get('amount', '—')} 价格区间={bk.get('price_range', '—')}")
                 if sd.get("shareholder_reduction"):
                     sr = sd["shareholder_reduction"]
                     lines.append(f"- 大股东减持: 比例={sr.get('reduction_ratio', '—')}")

@@ -14,10 +14,12 @@
 
 安全纪律：本适配器不读取/不打印任何 token（腾讯公网无需凭证）。
 """
+
 from __future__ import annotations
 
 import os
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -63,6 +65,21 @@ _WESTOCK_MAX_BATCH = int(os.environ.get("WESTOCK_MAX_BATCH", "10"))
 # westock 最小请求间隔（秒，与腾讯公网护栏同参）
 _WESTOCK_MIN_INTERVAL = float(os.environ.get("WESTOCK_MIN_INTERVAL", "0.5"))
 
+# ── 外汇 K 线默认品种（REQ-CITONG-RESUME）──────────────────────
+# fx_kline 需要 fx* 品种代码（fxCNH 离岸人民币 / fxUSDCNY 美元人民币 / fxDINIW 美元指数）。
+# 标准管线经 engine 传入的是**股票池**（600519.SH 等），不含外汇代码；此时回退本默认值
+# （默认 fxCNH 离岸人民币，可用 WESTOCK_FX_SYMBOLS 逗号分隔覆盖）。
+# 这是显式声明的兜底口径（不影响数据真实性——取到的仍是 westock 真实行情），
+# 而非合成/占位数据；调用方可显式传 symbols 精确指定品种。
+DEFAULT_FOREX_CODES: List[str] = [
+    c.strip() for c in os.environ.get("WESTOCK_FX_SYMBOLS", "fxCNH").split(",") if c.strip()
+]
+# 外汇 K 线默认条数（外汇通道不支持 --start/--end，只能用 --limit 控制窗口）
+_FOREX_KLINE_LIMIT = int(os.environ.get("WESTOCK_FOREX_KLINE_LIMIT", "120"))
+# 外汇 K 线合法代码：fx 前缀（fxCNH）或纯字母裸代码（CNH / USDCNY / DINIW）
+_FOREX_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{2,15}$")
+_FOREX_BARE_RE = re.compile(r"^[A-Za-z]{3,8}$")
+
 
 def _normalize_to_tencent_code(symbol: str) -> str:
     """把 6位.交易所 或裸代码映射为腾讯接口代码（sh/sz/hk/us 前缀）。
@@ -75,6 +92,12 @@ def _normalize_to_tencent_code(symbol: str) -> str:
     if "." in s:
         code, exch = s.split(".", 1)
         exch = exch.upper()
+        # 兼容 baostock 风格：SH.000001 / SZ.000001（交易所在前、代码在后）。
+        # 点后不是已知交易所后缀时，尝试把点前视为交易所、点后视为代码。
+        if exch not in ("SH", "SS", "SZ", "BJ", "HK", "US", "NYSE", "NASDAQ"):
+            head = code.strip().upper()
+            if head in ("SH", "SS", "SZ", "BJ", "HK", "US", "NYSE", "NASDAQ"):
+                code, exch = exch.strip().upper(), head
         if exch in ("SH", "SS"):
             return f"sh{code}", "ashare"
         if exch == "SZ":
@@ -165,7 +188,9 @@ def _is_index_symbol(symbol: str) -> bool:
         digits = s[2:]
         if len(digits) == 6 and digits.isdigit():
             # 上证/深证/中证/国证指数代码段首
-            return digits[:3] in ("000", "399", "950", "951", "952", "930", "000") or digits.startswith(("399", "930", "950", "951", "952"))
+            return digits[:3] in ("000", "399", "950", "951", "952", "930", "000") or digits.startswith(
+                ("399", "930", "950", "951", "952")
+            )
     return False
 
 
@@ -231,6 +256,13 @@ def _run_westock(args: List[str], timeout: float = 30.0) -> Dict[str, Any]:
             cmd,
             capture_output=True,
             text=True,
+            # Windows GBK 控制台下 text=True 默认按 locale(GBK) 解码 npx 的 UTF-8
+            # 输出，会在 subprocess 的 _readerthread 里抛 UnicodeDecodeError——
+            # 该异常发生在子线程，communicate() 收不到，表现为「输出为空 → 降级
+            # DataNotFoundError」，主流程无任何报错（真实的编码缺陷被吞掉）。
+            # 显式指定 utf-8 + errors=replace，与本项目其它跨平台编码防线同口径。
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             # 不 shell=True，杜绝命令注入
         )
@@ -269,9 +301,21 @@ def _parse_westock_output(stdout: str) -> Dict[str, Any]:
     decoder = _json.JSONDecoder()
     try:
         obj, _ = decoder.raw_decode(s)
-        return obj
     except _json.JSONDecodeError as e:
         raise DataNotFoundError("westock", f"westock 输出 JSON 解析失败: {e}")
+    # ⚠️ 已知坑 1（REQ-CITONG-RESUME 实测）：部分子命令的 `--raw` 不生效，
+    # 输出字面量 `null`（实测 `macro list [--region cn] --raw` → "null"）。
+    # raw_decode("null") 是**合法 JSON**，返回 (None, 4)——不报错，直接把 None
+    # 当作解析结果返回。下游 `out.get(...)` 随即抛 AttributeError，而该异常
+    # 不在 FALLBACK_TRIGGERING_ERRORS 白名单内 → 既不降级也不给可读错误。
+    # 处置：None 一律视为「该子命令无有效数据」→ 抛 DataNotFoundError 触发降级链。
+    if obj is None:
+        raise DataNotFoundError(
+            "westock",
+            "westock 返回 null 有效负载（该子命令 --raw 不输出 JSON，见已知坑 1）"
+            "——属 westock 包侧缺陷，非本技能可修；已按无有效数据抛出以触发降级链。",
+        )
+    return obj
 
 
 class WestockAdapter(BaseDataProvider):
@@ -304,6 +348,14 @@ class WestockAdapter(BaseDataProvider):
         "ref_suspend_resume",
         "ref_locked_shares",
         "ref_forecast",
+        # ── REQ-CITONG-RESUME 第二批迁移前置（2026-09-02 实测落地）──
+        "market_breadth",
+        "macro_yield_curve",
+        "macro_money_rate",
+        "macro_event",
+        "macro_economic",
+        "fx_list",
+        "fx_kline",
     }
 
     def __init__(self, cache_dir: str | None = None, timeout: float = 15.0, **kwargs):
@@ -327,6 +379,13 @@ class WestockAdapter(BaseDataProvider):
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
+            # WAF 按 TLS 指纹（JA3）拦截 Python ssl 客户端（HTTP 501，无论 UA/代理），
+            # 但 curl 指纹放行。urllib 被拦时 fallback 到 subprocess curl 重试，
+            # 避免 Python 指纹被封导致整条 westock 通道不可用。
+            if e.code in (403, 405, 406, 429, 501):
+                curl_raw = self._http_get_via_curl(url)
+                if curl_raw is not None:
+                    return curl_raw
             raise NetworkError(
                 "westock",
                 f"HTTP {e.code} {e.reason} 拉取失败: {url}",
@@ -340,6 +399,33 @@ class WestockAdapter(BaseDataProvider):
             )
         # 腾讯接口返回 GBK 编码
         return raw.decode("gbk", "ignore")
+
+    def _http_get_via_curl(self, url: str) -> str | None:
+        """TLS 指纹被 WAF 拦时的 curl 兜底（subprocess，Windows/Linux 均自带 curl）。"""
+        import subprocess
+
+        try:
+            proc = subprocess.run(
+                [
+                    "curl",
+                    "-s",
+                    "-m",
+                    str(self._timeout),
+                    "-A",
+                    "Mozilla/5.0",
+                    "-e",
+                    "https://gu.qq.com/",
+                    "--compressed",
+                    url,
+                ],
+                capture_output=True,
+                timeout=self._timeout + 5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        return proc.stdout.decode("gbk", "ignore")
 
     # ── 实时报价 ──────────────────────────────────────
     def get_realtime_quote(self, symbol: str) -> dict:
@@ -380,14 +466,33 @@ class WestockAdapter(BaseDataProvider):
         if len(symbols) > _MAX_BATCH_SYMBOLS:
             raise InvalidParameterError(
                 "westock",
-                f"批量标的数 {len(symbols)} 超过上限 {_MAX_BATCH_SYMBOLS}",
+                f"批量标的数 {len(symbols)} 超过上限 {_MAX_BATCH_SYMBOLS}。"
+                f"该上限由环境变量 WESTOCK_MAX_BATCH（回退 TENCENT_MAX_BATCH）控制，当前生效值={_MAX_BATCH_SYMBOLS}。"
+                f"如需一次查询更多标的，设置环境变量 WESTOCK_MAX_BATCH=<更大值> 后重启进程；"
+                f"否则请将 symbols 拆分为每批 ≤{_MAX_BATCH_SYMBOLS} 只分批调用"
+                f"（超限会被腾讯公网接口拒绝，触发降级）。",
             )
 
         frames = []
+        # 单只容错：全市场拉数场景下列表混有可转债/指数等标的，腾讯 fqkline
+        # 接口对部分标的返回 501/无数据。单只失败只跳过并计数，不让 8000+ 只
+        # 已成功数据因 1 只标的整体抛错丢弃（全失败仍走下方 DataNotFoundError 降级）。
+        _failed_syms = []
         for sym in symbols:
-            df_one = self._get_daily_one(sym, adjust=adjust)
+            try:
+                df_one = self._get_daily_one(sym, adjust=adjust)
+            except (NetworkError, DataNotFoundError):
+                _failed_syms.append(sym)
+                continue
             if df_one is not None and not df_one.empty:
                 frames.append(df_one)
+        if _failed_syms:
+            logger.warning(
+                "westock 单只拉取失败跳过 %d/%d 只（如可转债/指数等不支持标的），示例: %s",
+                len(_failed_syms),
+                len(symbols),
+                _failed_syms[:5],
+            )
 
         if not frames:
             # 全部标的交不到数据 → 触发降级到 local
@@ -1051,18 +1156,14 @@ class WestockAdapter(BaseDataProvider):
         if not clean:
             raise InvalidParameterError("westock", f"无有效代码可查复权因子: {symbols}")
         if len(clean) > _WESTOCK_MAX_BATCH:
-            raise InvalidParameterError(
-                "westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}"
-            )
+            raise InvalidParameterError("westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}")
 
         _RateGuard.throttle("westock")
         args = ["kline", ",".join(clean), "--period", "day", "--fq", "qfq", "--limit", str(_KLINE_LIMIT)]
         qfq_out = _run_westock(args)
         _RateGuard.throttle("westock")
         # 不复权价：westock kline 不传 --fq 即返回原始价（raw）
-        raw_out = _run_westock(
-            ["kline", ",".join(clean), "--period", "day", "--limit", str(_KLINE_LIMIT)]
-        )
+        raw_out = _run_westock(["kline", ",".join(clean), "--period", "day", "--limit", str(_KLINE_LIMIT)])
         rows = self._parse_adj_factor(qfq_out, raw_out, symbols)
         if not rows:
             raise DataNotFoundError("westock", f"westock 无 {symbols} 复权因子数据")
@@ -1093,9 +1194,7 @@ class WestockAdapter(BaseDataProvider):
             raw_close = raw_by_date.get(d)
             qfq_close = r.get("close")
             if raw_close and qfq_close and raw_close != 0:
-                rows.append(
-                    {"code": sym, "date": d, "adj_factor": round(qfq_close / raw_close, 6)}
-                )
+                rows.append({"code": sym, "date": d, "adj_factor": round(qfq_close / raw_close, 6)})
         return rows
 
     # ── 基础数据 basic（Phase 2：全市场列表 / 个股简况 / 交易日历）────────────
@@ -1129,7 +1228,11 @@ class WestockAdapter(BaseDataProvider):
         for col in ["code", "name", "industry", "list_date", "is_st"]:
             if col not in df.columns:
                 df[col] = "" if col in ("industry", "list_date") else (False if col == "is_st" else np.nan)
-        return df[["code", "name", "industry", "list_date", "is_st"]].drop_duplicates(subset=["code"]).reset_index(drop=True)
+        return (
+            df[["code", "name", "industry", "list_date", "is_st"]]
+            .drop_duplicates(subset=["code"])
+            .reset_index(drop=True)
+        )
 
     @staticmethod
     def _parse_connect_list(out: Any) -> List[Dict]:
@@ -1170,9 +1273,7 @@ class WestockAdapter(BaseDataProvider):
         if not clean:
             raise InvalidParameterError("westock", f"无有效代码可查个股简况: {symbols}")
         if len(clean) > _WESTOCK_MAX_BATCH:
-            raise InvalidParameterError(
-                "westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}"
-            )
+            raise InvalidParameterError("westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}")
         _RateGuard.throttle("westock")
         out = _run_westock(["profile", ",".join(clean)])
         rows = self._parse_profile(out, symbols)
@@ -1198,7 +1299,9 @@ class WestockAdapter(BaseDataProvider):
                 "name": str(data.get("name") or ""),
                 "industry": str(data.get("industry") or data.get("sector") or ""),
                 "list_date": str(data.get("listedDate") or ""),
-                "total_shares": float(data["regCapital"]) if str(data.get("regCapital", "")).replace(".", "", 1).isdigit() else float("nan"),
+                "total_shares": float(data["regCapital"])
+                if str(data.get("regCapital", "")).replace(".", "", 1).isdigit()
+                else float("nan"),
             }
         ]
 
@@ -1272,9 +1375,7 @@ class WestockAdapter(BaseDataProvider):
         if not clean:
             raise InvalidParameterError("westock", f"无有效代码可查分红: {symbols}")
         if len(clean) > _WESTOCK_MAX_BATCH:
-            raise InvalidParameterError(
-                "westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}"
-            )
+            raise InvalidParameterError("westock", f"westock 批量标的数 {len(clean)} 超过上限 {_WESTOCK_MAX_BATCH}")
         _RateGuard.throttle("westock")
         out = _run_westock(["dividend", "list", ",".join(clean), "--years", str(years)])
         rows = self._parse_dividend(out, symbols)
@@ -1467,7 +1568,11 @@ class WestockAdapter(BaseDataProvider):
         """
         import numpy as np
 
-        tcode, _ = _normalize_to_tencent_code(index_symbol) if not str(index_symbol).startswith(("sh", "sz", "hk")) else (str(index_symbol), "index")
+        tcode, _ = (
+            _normalize_to_tencent_code(index_symbol)
+            if not str(index_symbol).startswith(("sh", "sz", "hk"))
+            else (str(index_symbol), "index")
+        )
         _RateGuard.throttle("westock")
         try:
             out = _run_westock(["index", "constituent", tcode])
@@ -1507,6 +1612,533 @@ class WestockAdapter(BaseDataProvider):
         A 股+港股+美股支持；取数失败抛 DataNotFoundError/NetworkError → 引擎降级 local。
         """
         return self.get_financial(symbols, report_date, fields=[])
+
+    # ── 市场宽度 / 宏观 / 外汇（REQ-CITONG-RESUME 第二批迁移前置，2026-09-02 实测落地）──
+
+    # market-overview `--type updown` 字段映射（上一交易日**收盘**口径）
+    _UPDOWN_FIELD_MAP: Dict[str, str] = {
+        "CNT_RED": "close_up_count",
+        "CNT_GREEN": "close_down_count",
+        "CNT_ZERO": "close_flat_count",
+        "CNT_REACH_UPLIMIT": "close_up_limit_count",
+        "CNT_REACH_DNLIMIT": "close_down_limit_count",
+        "CNT_TOTAL": "close_total_stocks",
+        "RATIO_UP": "close_ratio_up",
+        "RATIO_DOWN": "close_ratio_down",
+        "RATIO_UPLIMIT": "close_ratio_uplimit",
+        "RATIO_DOWNLIMIT": "close_ratio_downlimit",
+        "RATIO_UPDOWN": "close_ratio_updown",
+        "CNT_HIGH5": "close_high_5_count",
+        "CNT_HIGH10": "close_high_10_count",
+        "CNT_HIGH20": "close_high_20_count",
+        "CNT_HIGH60": "close_high_60_count",
+        "CNT_HIGH120": "close_high_120_count",
+        "CNT_HIGH250": "close_high_250_count",
+        "CNT_LOW5": "close_low_5_count",
+        "CNT_LOW10": "close_low_10_count",
+        "CNT_LOW20": "close_low_20_count",
+        "CNT_LOW60": "close_low_60_count",
+        "CNT_LOW120": "close_low_120_count",
+        "CNT_LOW250": "close_low_250_count",
+    }
+
+    # market-overview `--type trade` 字段映射（两市成交额 + 三大指数收盘）
+    _TRADE_FIELD_MAP: Dict[str, str] = {
+        "MONEY": "money",
+        "MONEY_5DAVG": "money_5d_avg",
+        "MONEY_10DAVG": "money_10d_avg",
+        "MONEY_20DAVG": "money_20d_avg",
+        "MONEY_60DAVG": "money_60d_avg",
+        "MONEY_120DAVG": "money_120d_avg",
+        "MONEY_250DAVG": "money_250d_avg",
+        "MONEY_5DAVG_RATIO": "money_5d_ratio",
+        "MONEY_10DAVG_RATIO": "money_10d_ratio",
+        "MONEY_20DAVG_RATIO": "money_20d_ratio",
+        "MONEY_60DAVG_RATIO": "money_60d_ratio",
+        "MONEY_120DAVG_RATIO": "money_120d_ratio",
+        "MONEY_250DAVG_RATIO": "money_250d_ratio",
+        "OPEN_PRICE_SZZS": "idx_sh_open",
+        "HIGH_PRICE_SZZS": "idx_sh_high",
+        "LOW_PRICE_SZZS": "idx_sh_low",
+        "CLOSE_PRICE_SZZS": "idx_sh_close",
+        "CHANGE_PCT_SZZS": "idx_sh_change_pct",
+        "OPEN_PRICE_SZCZ": "idx_sz_open",
+        "HIGH_PRICE_SZCZ": "idx_sz_high",
+        "LOW_PRICE_SZCZ": "idx_sz_low",
+        "CLOSE_PRICE_SZCZ": "idx_sz_close",
+        "CHANGE_PCT_SZCZ": "idx_sz_change_pct",
+        "OPEN_PRICE_CYBZ": "idx_cyb_open",
+        "HIGH_PRICE_CYBZ": "idx_cyb_high",
+        "LOW_PRICE_CYBZ": "idx_cyb_low",
+        "CLOSE_PRICE_CYBZ": "idx_cyb_close",
+        "CHANGE_PCT_CYBZ": "idx_cyb_change_pct",
+    }
+
+    # 宏观短名分组（逐指标单独查询，保证 indicator 归属确定）
+    _MACRO_EVENT_INDICATORS: tuple = ("cn_lpr", "cn_caixin_pmi", "cn_term_spread")
+    _MACRO_ECONOMIC_INDICATORS: tuple = ("cn_gdp", "cn_cpi_ppi", "cn_pmi")
+
+    @staticmethod
+    def _macro_rows_of(out: Any) -> List[Dict]:
+        """从 westock macro 输出提取行列表，兼容两种返回形态。
+
+        实测（2026-09-02）：同一子命令对不同指标返回形态不一致——
+          - `macro indicator cn_yield_curve --year 2025 --raw` → 顶层 **list**
+          - `macro indicator cn_gdp --start 2024 --end 2026 --raw` → {"sections": [[...]]}
+        故统一在此收敛：list 原样返回；dict 取 sections 下所有 list 展平；其余返回 []。
+        """
+        if isinstance(out, list):
+            return [r for r in out if isinstance(r, dict)]
+        if isinstance(out, dict):
+            secs = out.get("sections")
+            if isinstance(secs, list):
+                rows: List[Dict] = []
+                for s in secs:
+                    if isinstance(s, list):
+                        rows.extend(r for r in s if isinstance(r, dict))
+                return rows
+        return []
+
+    @staticmethod
+    def _macro_date(v: Any):
+        """把 westock 的 YYYYMMDD(int/str) / YYYY-MM-DD 归一为 Timestamp（失败 NaT）。"""
+        if v is None or (isinstance(v, float) and pd.isna(v)):
+            return pd.NaT
+        s = str(v).strip()
+        if s.isdigit() and len(s) == 8:
+            s = f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+        try:
+            return pd.to_datetime(s)
+        except (ValueError, TypeError):
+            return pd.NaT
+
+    @staticmethod
+    def _normalize_macro_rows(rows: Any, indicator: str = "") -> List[Dict]:
+        """把 westock macro 的行归一为 {date, info_date, indicator, 语义字段...}。
+
+        归一化规则：
+          - *END_DATE / *ENDDATE / *OCCURDATE → date
+          - *INFO_DATE / *INFODATE → info_date
+          - 其余字段**剥离指标前缀**（YTM_ / CURP_ / CPI_ / GDP_ / PMI_）后转小写
+        前缀剥离使列名稳定（YTM_YIELD_10Y → yield_10y、CURP_SHIBOR_1M → shibor_1m），
+        不把上游的指标前缀泄漏给下游消费方。
+        """
+        out: List[Dict] = []
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            rec: Dict[str, Any] = {}
+            for k, v in r.items():
+                lk = str(k).lower()
+                if lk.endswith("_end_date") or lk in ("end_date", "enddate", "occurdate"):
+                    rec["date"] = WestockAdapter._macro_date(v)
+                    continue
+                if lk.endswith("_info_date") or lk in ("info_date", "infodate"):
+                    rec["info_date"] = WestockAdapter._macro_date(v)
+                    continue
+                if "_" in lk:
+                    lk = lk.split("_", 1)[1]
+                rec[lk] = v
+            if indicator:
+                rec["indicator"] = indicator
+            out.append(rec)
+        return out
+
+    @staticmethod
+    def _macro_year_args(start_year: Any = None, end_year: Any = None) -> List[str]:
+        """构造 mode=year 指标的年份区间参数（--start YYYY --end YYYY）。
+
+        两者都缺失时退化为 --year 当年；区间上界收敛到当年（未来年份无数据）。
+        """
+        import datetime as _dt
+
+        def _int_or_none(x: Any):
+            try:
+                return int(x) if x not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
+
+        sy, ey = _int_or_none(start_year), _int_or_none(end_year)
+        this_year = _dt.date.today().year
+        if sy is None and ey is None:
+            return ["--year", str(this_year)]
+        if sy is None:
+            sy = ey
+        if ey is None:
+            ey = sy
+        sy, ey = int(sy), int(ey)
+        if sy > ey:
+            sy, ey = ey, sy
+        ey = min(ey, this_year)
+        sy = min(sy, ey)
+        return ["--start", str(sy), "--end", str(ey)]
+
+    @staticmethod
+    def _macro_frame(rows: List[Dict]) -> pd.DataFrame:
+        """归一化宏观行 → 标准 DataFrame（date/indicator/info_date 前置，其余按名排序）。"""
+        df = pd.DataFrame(rows)
+        lead = [c for c in ("date", "indicator", "info_date") if c in df.columns]
+        rest = sorted(c for c in df.columns if c not in lead)
+        df = df[lead + rest]
+        if "date" in df.columns:
+            df = df.sort_values("date", na_position="last")
+        return df.reset_index(drop=True)
+
+    def _fetch_macro_series(self, short_name: str, start_year: Any = None, end_year: Any = None) -> List[Dict]:
+        """拉取单个 mode=year 宏观指标，返回归一化行（带 indicator 列）。
+
+        ⚠️ 逐指标单独查询而非逗号合并：实测合并查询返回的 sections 顺序与请求顺序
+        **不一致**（请求 `cn_gdp,cn_cpi_ppi,cn_pmi` 实测 sections[0] 是 CPI/PPI），
+        无法据此确定 indicator 归属。分查换来确定性，代价是多次子进程（低频，TTL 7d）。
+        """
+        _RateGuard.throttle("westock")
+        args = ["macro", "indicator", short_name, *self._macro_year_args(start_year, end_year)]
+        out = _run_westock(args)
+        return self._normalize_macro_rows(self._macro_rows_of(out), short_name)
+
+    def get_market_breadth(self, **kwargs) -> pd.DataFrame:
+        """市场宽度 / 大盘画像（westock `changedist` + `market-overview --type updown,trade`）。
+
+        一次拉两个子命令并按 as-of 日期归并：
+          - changedist：**实时截面**（输出无日期字段，记抓取当日），给涨跌/涨跌停/停牌
+            家数与两市成交额；
+          - market-overview：**上一交易日收盘口径**（自带 date），给涨跌分布、多周期
+            新高新低、三大指数收盘与两市成交额多周期均值。
+        两者 as-of 日期可能不同（今日实时 vs 昨收），故**按 date 分行**并用 source 列
+        标注来源，绝不静默互相覆盖——混在一天里会让下游误判"当前"涨跌家数。
+
+        标准列：date/source + up_*/close_* 涨跌统计 + 涨跌停统计 + 新高新低 +
+        两市成交额（money/money_*d_avg）+ 三大指数 OHLC 与涨跌幅。
+        无 symbol 维度（全局型）；取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        _RateGuard.throttle("westock")
+        changedist_out = _run_westock(["changedist"])
+        _RateGuard.throttle("westock")
+        overview_out = _run_westock(["market-overview", "--type", "updown,trade"])
+        rows = self._parse_market_breadth(changedist_out, overview_out)
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无市场宽度数据（changedist / market-overview 均空）")
+        df = pd.DataFrame(rows)
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        lead = ["date", "source"]
+        rest = sorted(c for c in df.columns if c not in lead)
+        return df[lead + rest].reset_index(drop=True)
+
+    @staticmethod
+    def _parse_market_breadth(changedist_out: Any, overview_out: Any) -> List[Dict]:
+        """把 changedist + market-overview 输出解析为按 as-of 日期归并的市场宽度行。"""
+        import datetime as _dt
+
+        rows: List[Dict] = []
+        # ① changedist：实时截面（无日期字段 → 记抓取当日）
+        cd = changedist_out if isinstance(changedist_out, dict) else {}
+        if cd:
+            rows.append(
+                {
+                    "date": _dt.date.today().isoformat(),
+                    "source": "changedist",
+                    "up_count": cd.get("upCount"),
+                    "down_count": cd.get("downCount"),
+                    "flat_count": cd.get("flatCount"),
+                    "up_limit_count": cd.get("upLimitCount"),
+                    "down_limit_count": cd.get("downLimitCount"),
+                    "suspend_count": cd.get("suspensionCount"),
+                    "up_ratio": cd.get("upRatio"),
+                    "up_ratio_comment": str(cd.get("upRatioComment") or ""),
+                    "total_amount": cd.get("totalAmount"),
+                    "amount_change": cd.get("amountChange"),
+                }
+            )
+        # ② market-overview：按 info.type 分派字段映射，按自带 date 归并
+        items = overview_out if isinstance(overview_out, list) else []
+        by_date: Dict[str, Dict] = {}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            t = str((it.get("info") or {}).get("type") or "")
+            d = str(it.get("date") or "") or _dt.date.today().isoformat()
+            row = by_date.setdefault(d, {"date": d, "source": "market-overview"})
+            mapping = (
+                WestockAdapter._UPDOWN_FIELD_MAP
+                if t == "updown"
+                else (WestockAdapter._TRADE_FIELD_MAP if t == "trade" else None)
+            )
+            if mapping is None:
+                continue
+            row_v = it.get("row") if isinstance(it.get("row"), dict) else {}
+            for src_key, dst_key in mapping.items():
+                v = row_v.get(src_key)
+                if v is not None:
+                    row[dst_key] = v
+        rows.extend(by_date.values())
+        return rows
+
+    def get_macro_yield_curve(self, start_year: Any = None, end_year: Any = None, **kwargs) -> pd.DataFrame:
+        """国债收益率曲线（westock `macro indicator cn_yield_curve --start/--end <年>`）。
+
+        标准列：date / indicator / info_date + yield_6m ~ yield_30y（剥离 YTM_ 前缀）。
+        无 symbol 维度（全局型）；取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        rows = self._fetch_macro_series("cn_yield_curve", start_year, end_year)
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无国债收益率曲线数据")
+        return self._macro_frame(rows)
+
+    def get_macro_money_rate(self, start_year: Any = None, end_year: Any = None, **kwargs) -> pd.DataFrame:
+        """货币市场利率（westock `macro indicator cn_fundcost --start/--end <年>`）。
+
+        覆盖 SHIBOR 各期限（实测列：shibor_overnight / shibor_1w / shibor_2w / shibor_1m /
+        shibor_3m / shibor_6m / shibor_9m / shibor_1y）与银行间质押式回购
+        （r001~r182、fr001/007/014、fdr001/007/014、gc001/007/014，均剥离 CURP_ 前缀）。
+        无 symbol 维度（全局型）；取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        rows = self._fetch_macro_series("cn_fundcost", start_year, end_year)
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无货币市场利率数据")
+        return self._macro_frame(rows)
+
+    def get_macro_economic(self, start_year: Any = None, end_year: Any = None, **kwargs) -> pd.DataFrame:
+        """宏观经济核心指标（cn_gdp 季频 / cn_cpi_ppi 月频 / cn_pmi 月频，逐指标分查）。
+
+        三个指标列集合不同（GDP_* / CPI_* / PMI_*），按 indicator 列区分后合并为一张
+        宽表（各指标独有列在其它行留 NaN）——这是 pandas concat 的自然语义，
+        比强行对齐成一张窄表更少信息损失。
+        无 symbol 维度（全局型）；取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        rows: List[Dict] = []
+        for short_name in self._MACRO_ECONOMIC_INDICATORS:
+            rows.extend(self._fetch_macro_series(short_name, start_year, end_year))
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无宏观经济指标数据")
+        return self._macro_frame(rows)
+
+    def get_macro_event(self, date: str = "", **kwargs) -> pd.DataFrame:
+        """宏观事件日历（westock `macro indicator <短名> --date <D>`，逐指标分查）。
+
+        ⚠️ 与序列型宏观指标不同，本类型含**事件型 schema**，必须独立分支解析：
+          - cn_lpr / cn_caixin_pmi → 事件行：IndicatorName / OccurDate / OccurTime /
+            ActualValue / ForecastValue / FormerValue；
+          - cn_term_spread → **不是事件**，而是曲线形态快照（EndDate + CurveForm* /
+            LongDif* / ShortDif*），单独 melt 成 (item, actual_value) 长行，
+            避免把形态字段混进事件列导致 20+ 列全 NaN 的稀疏表。
+
+        标准列（长表）：date / indicator / item / occur_time /
+                      actual_value / forecast_value / former_value
+        ⚠️ 三个 value 列统一按**字符串**承载（见 _macro_val）：事件值天然异构
+        （数值 / "未公布" / 曲线形态词），混类型列无法落 parquet。
+        无 symbol 维度（全局型）；三个短名任一失败仅告警跳过，全失败才抛
+        DataNotFoundError → 引擎降级。
+        """
+        rows: List[Dict] = []
+        for short_name in self._MACRO_EVENT_INDICATORS:
+            _RateGuard.throttle("westock")
+            args = ["macro", "indicator", short_name]
+            if date:
+                args += ["--date", date]
+            try:
+                out = _run_westock(args)
+            except (DataNotFoundError, NetworkError) as e:
+                logger.warning("westock 宏观事件 %s 取数失败（跳过该指标）: %s", short_name, e)
+                continue
+            rows.extend(self._parse_macro_event(out, short_name))
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无宏观事件数据")
+        df = pd.DataFrame(rows)
+        std = ["date", "indicator", "item", "occur_time", "actual_value", "forecast_value", "former_value"]
+        for c in std:
+            if c not in df.columns:
+                df[c] = ""
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+        return df[std].sort_values("date", na_position="last").reset_index(drop=True)
+
+    @staticmethod
+    def _macro_val(v: Any) -> str:
+        """宏观事件值统一以**字符串**承载（空值 → 空串）。
+
+        为什么不用原生类型：同一列内天然混有数值与文本——cn_term_spread 的
+        CurveForm* 是形态词（牛陡/熊平）、LongDif*/ShortDif* 是数值；cn_lpr 的
+        ActualValue 还可能是"未公布"。object 列混类型时 pyarrow 无法推断类型，
+        落盘直接抛 "Expected bytes, got a 'float' object"（实测，2026-09-02），
+        整个 data_type 落不了盘。统一转 str 后落盘稳定，下游按需
+        `pd.to_numeric(errors="coerce")` 取数值——宁可让下游显式转换，
+        也不让上游静默丢掉整个数据项。
+        """
+        if v is None:
+            return ""
+        if isinstance(v, float) and pd.isna(v):
+            return ""
+        return str(v)
+
+    @staticmethod
+    def _parse_macro_event(out: Any, short_name: str) -> List[Dict]:
+        """解析宏观事件输出：事件行走事件 schema，快照行 melt 成 (item, actual_value)。"""
+        rows: List[Dict] = []
+        for r in WestockAdapter._macro_rows_of(out):
+            if not isinstance(r, dict):
+                continue
+            if "IndicatorName" in r or "indicatorname" in r:
+                rows.append(
+                    {
+                        "date": WestockAdapter._macro_date(r.get("OccurDate") or r.get("occurDate")),
+                        "indicator": short_name,
+                        "item": "",
+                        "occur_time": WestockAdapter._macro_val(r.get("OccurTime") or r.get("occurTime")),
+                        "actual_value": WestockAdapter._macro_val(
+                            r.get("ActualValue") if "ActualValue" in r else r.get("actualValue")
+                        ),
+                        "forecast_value": WestockAdapter._macro_val(
+                            r.get("ForecastValue") if "ForecastValue" in r else r.get("forecastValue")
+                        ),
+                        "former_value": WestockAdapter._macro_val(
+                            r.get("FormerValue") if "FormerValue" in r else r.get("formerValue")
+                        ),
+                    }
+                )
+                continue
+            # 非事件型（cn_term_spread 曲线形态快照）→ melt 为长行，item 记原字段名
+            end_date = WestockAdapter._macro_date(r.get("EndDate") or r.get("endDate") or r.get("end_date") or "")
+            for k, v in r.items():
+                if str(k).lower() in ("enddate", "end_date", "date"):
+                    continue
+                rows.append(
+                    {
+                        "date": end_date,
+                        "indicator": short_name,
+                        "item": str(k),
+                        "occur_time": "",
+                        "actual_value": WestockAdapter._macro_val(v),
+                        "forecast_value": "",
+                        "former_value": "",
+                    }
+                )
+        return rows
+
+    def get_forex_list(self, **kwargs) -> pd.DataFrame:
+        """外汇品种清单（westock `forex list`）。
+
+        标准列：code / name。⚠️ 该子命令 --raw 输出**中文键**（代码 / 名称），
+        解析同时兼容英文键（code / name），避免上游改键即全量崩溃。
+        无 symbol 维度（全局型）；取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        _RateGuard.throttle("westock")
+        out = _run_westock(["forex", "list"])
+        rows = self._parse_forex_list(out)
+        if not rows:
+            raise DataNotFoundError("westock", "westock 无外汇品种清单")
+        df = pd.DataFrame(rows)
+        for c in ("code", "name"):
+            if c not in df.columns:
+                df[c] = ""
+        return df[["code", "name"]].reset_index(drop=True)
+
+    @staticmethod
+    def _parse_forex_list(out: Any) -> List[Dict]:
+        """从 westock forex list 输出解析为 code/name 行（中英文键双兼容）。"""
+        data = out if isinstance(out, list) else (out.get("data") if isinstance(out, dict) else None)
+        if not isinstance(data, list):
+            return []
+        rows: List[Dict] = []
+        for r in data:
+            if not isinstance(r, dict):
+                continue
+            code = str(r.get("code") or r.get("Code") or r.get("代码") or "")
+            name = str(r.get("name") or r.get("Name") or r.get("名称") or "")
+            if not code:
+                continue
+            rows.append({"code": code, "name": name})
+        return rows
+
+    def get_forex_kline(
+        self,
+        symbols: List[str] | None = None,
+        period: str = "day",
+        limit: int | None = None,
+        **kwargs,
+    ) -> pd.DataFrame:
+        """外汇 K 线（westock `kline <fx代码> --period <p> --limit N`）。
+
+        ⚠️ 已知坑 2（2026-09-02 实测）：外汇通道**不支持 --start/--end**——传入会被
+        westock 忽略、在 stderr 提示后回退 --limit 模式。故本方法**只传 --limit**，
+        绝不传日期区间，返回窗口由 limit 决定（默认 WESTOCK_FOREX_KLINE_LIMIT=120 条）。
+
+        symbols 须为 fx* 品种代码（fxCNH / fxUSDCNY / fxDINIW，或裸代码 CNH / USDCNY）；
+        非外汇代码（股票池的 600519.SH / sh600519 等）会被白名单过滤。过滤后为空时
+        回退 DEFAULT_FOREX_CODES（默认 fxCNH 离岸人民币，可用 WESTOCK_FX_SYMBOLS 覆盖）。
+
+        标准列（复用 K 线契约）：code / date / open / high / low / close / volume / amount
+        （外汇无成交量，volume 归 0、amount 留 NaN）。
+        取数失败抛 DataNotFoundError/NetworkError → 引擎降级。
+        """
+        codes = self._sanitize_forex_codes(symbols)
+        if not codes:
+            raise InvalidParameterError("westock", f"无有效外汇代码可查 K 线: {symbols}")
+        try:
+            n = int(limit) if limit else _FOREX_KLINE_LIMIT
+        except (TypeError, ValueError):
+            n = _FOREX_KLINE_LIMIT
+        frames = []
+        for code in codes:
+            _RateGuard.throttle("westock")
+            # 逐代码查询（而非逗号批量）：_parse_kline_cli 无法区分批量返回各行归属的代码
+            out = _run_westock(["kline", code, "--period", period, "--limit", str(n)])
+            rows = self._parse_kline_cli(out, [code], period)
+            if rows:
+                frames.append(pd.DataFrame(rows))
+        if not frames:
+            raise DataNotFoundError("westock", f"westock 无 {codes} 外汇 K 线数据")
+        df = pd.concat(frames, ignore_index=True)
+        for c in ["date", "code", "open", "high", "low", "close", "volume", "amount"]:
+            if c not in df.columns:
+                df[c] = float("nan")
+        df = df[["code", "date", "open", "high", "low", "close", "volume", "amount"]]
+        return df.sort_values(["code", "date"]).reset_index(drop=True)
+
+    @staticmethod
+    def _sanitize_forex_codes(symbols: List[str] | None) -> List[str]:
+        """白名单过滤外汇代码（全被过滤掉时回退默认品种并告警）。
+
+        实现下沉到模块级 `resolve_forex_codes()`，供 engine._build_kwargs_for_type
+        复用同一口径——否则会出现「按 fxCNH 落盘、按股票代码读取」的缓存错位。
+        """
+        return resolve_forex_codes(symbols, warn=True)
+
+
+def resolve_forex_codes(symbols: List[str] | None, warn: bool = False) -> List[str]:
+    """白名单过滤外汇代码；全被过滤掉时回退 DEFAULT_FOREX_CODES。
+
+    为什么做成模块级函数：engine._build_kwargs_for_type 需要**提前**知道适配器最终
+    会查哪些 fx* 代码——缓存写回按 DataFrame 的 code 列（fxCNH）分文件，而 local
+    读缓存按入参 symbols 取文件；若引擎仍以股票池（600519.SH）作 symbols，就会
+    「写 fxCNH.parquet、读 600519.SH.parquet」，缓存永远 Miss、每轮都联网重取。
+
+    参数:
+        warn: True 时在回退默认品种处打 WARNING（适配器侧调用打、引擎侧不打，避免重复）。
+
+    安全纪律（与 _sanitize_code_list 同口径）：仅放行字母/数字、定长区间，
+    杜绝把股票池代码或其它用户输入拼进 westock 命令行。
+    """
+    codes: List[str] = []
+    for s in symbols or []:
+        raw = str(s).strip()
+        if not _FOREX_CODE_RE.match(raw):
+            continue
+        if raw.lower().startswith("fx"):
+            code = "fx" + raw[2:]
+        elif _FOREX_BARE_RE.match(raw):  # 纯字母裸代码：CNH / USDCNY / DINIW
+            code = "fx" + raw
+        else:
+            continue
+        if code not in codes:
+            codes.append(code)
+    if not codes:
+        if warn:
+            logger.warning(
+                "fx_kline 未从 symbols=%s 解析出外汇代码，回退默认品种 %s（可用 WESTOCK_FX_SYMBOLS 覆盖）",
+                symbols,
+                DEFAULT_FOREX_CODES,
+            )
+        codes = list(DEFAULT_FOREX_CODES)
+    return codes
 
 
 def _safe_json_loads(body: str):

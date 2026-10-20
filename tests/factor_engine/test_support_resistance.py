@@ -10,6 +10,7 @@
 - _round_numbers()
 - _ma_levels()
 """
+
 from __future__ import annotations
 
 import os
@@ -21,8 +22,6 @@ import pytest
 import pandas as pd
 import numpy as np
 
-from synthetic_data import make_synthetic_daily
-
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FACTOR_ENGINE_DIR = os.path.join(ROOT, "skills", "factor-engine")
@@ -33,7 +32,8 @@ def _setup_pkg(pkg_name: str, pkg_path: str) -> None:
     init_py = os.path.join(pkg_path, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            pkg_name, init_py,
+            pkg_name,
+            init_py,
             submodule_search_locations=[pkg_path],
         )
         pkg = ilu.module_from_spec(spec)
@@ -41,7 +41,8 @@ def _setup_pkg(pkg_name: str, pkg_path: str) -> None:
         spec.loader.exec_module(pkg)
     else:
         spec = ilu.spec_from_file_location(
-            pkg_name, None,
+            pkg_name,
+            None,
             submodule_search_locations=[pkg_path],
         )
         pkg = ilu.module_from_spec(spec)
@@ -57,8 +58,7 @@ def _load_levels_modules():
     Returns:
         (fibonacci_mod, support_resistance_mod)
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -123,20 +123,23 @@ def _make_trend_df(n_days=120, trend="up", base_price=10.0, seed=42):
     lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n_days)))
     vol = rng.randint(1_000_000, 10_000_000, n_days)
 
-    return pd.DataFrame({
-        "code": "000001.SZ",
-        "date": dates,
-        "open": opens.round(2),
-        "high": highs.round(2),
-        "low": lows.round(2),
-        "close": closes,
-        "volume": vol,
-    })
+    return pd.DataFrame(
+        {
+            "code": "000001.SZ",
+            "date": dates,
+            "open": opens.round(2),
+            "high": highs.round(2),
+            "low": lows.round(2),
+            "close": closes,
+            "volume": vol,
+        }
+    )
 
 
 # =====================================================================
 # FibonacciCalculator 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -199,6 +202,7 @@ class TestFibonacciCalculator:
 # =====================================================================
 # SupportResistanceCalculator 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -303,6 +307,7 @@ class TestSupportResistanceCalculator:
 # _round_numbers() 测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestRoundNumbers:
@@ -326,8 +331,7 @@ class TestRoundNumbers:
             assert lv["price"] > 0
             # 价格应是某个步长的整数倍
             steps = [1, 5, 10, 50, 100]
-            assert any(abs(lv["price"] - round(lv["price"])) < 1e-6
-                       for _ in steps)
+            assert any(abs(lv["price"] - round(lv["price"])) < 1e-6 for _ in steps)
 
     def test_round_numbers_with_zero_or_negative(self):
         """current_price <= 0 → 返回空列表"""
@@ -340,6 +344,7 @@ class TestRoundNumbers:
 # =====================================================================
 # _ma_levels() 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit

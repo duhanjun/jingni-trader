@@ -18,13 +18,13 @@
 - 一致性断言使用 np.testing.assert_allclose(atol=1e-10)
 - fallback 测试用 monkeypatch 注入 ImportError
 """
+
 from __future__ import annotations
 
 import importlib
 import importlib.util
 import os
 import sys
-from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -52,11 +52,7 @@ def fe_optimizations_env():
 
     遵循项目硬约束：测试独立 sys.path 隔离，测试后恢复原始缓存。
     """
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     # 清掉所有 scripts.* 缓存
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
@@ -66,9 +62,7 @@ def fe_optimizations_env():
     scripts_dir = os.path.join(FACTOR_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = importlib.util.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = importlib.util.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = importlib.util.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -95,6 +89,7 @@ def _load_opt_module(name: str):
 def _polars_available() -> bool:
     try:
         import polars  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -210,12 +205,20 @@ def test_neutralize_polars_vs_pandas_consistency(fe_optimizations_env):
 
     factor_names = [f"factor_{k}" for k in range(5)]
     df_pd = neu_mod.neutralize_factor(
-        df.copy(), factor_names, neutralize_mcap=True,
-        neutralize_industry=True, min_count=30, backend="pandas",
+        df.copy(),
+        factor_names,
+        neutralize_mcap=True,
+        neutralize_industry=True,
+        min_count=30,
+        backend="pandas",
     )
     df_pl = neu_mod.neutralize_factor(
-        df.copy(), factor_names, neutralize_mcap=True,
-        neutralize_industry=True, min_count=30, backend="polars",
+        df.copy(),
+        factor_names,
+        neutralize_mcap=True,
+        neutralize_industry=True,
+        min_count=30,
+        backend="polars",
     )
 
     for f in factor_names:
@@ -251,12 +254,8 @@ def test_ic_decay_polars_vs_pandas_consistency(fe_optimizations_env):
         assert abs(r_pd.ic_mean - r_pl.ic_mean) < 1e-6, (
             f"lag={r_pd.lag} ic_mean 偏差过大: {r_pd.ic_mean} vs {r_pl.ic_mean}"
         )
-        assert abs(r_pd.ic_std - r_pl.ic_std) < 1e-6, (
-            f"lag={r_pd.lag} ic_std 偏差过大: {r_pd.ic_std} vs {r_pl.ic_std}"
-        )
-        assert r_pd.n_obs == r_pl.n_obs, (
-            f"lag={r_pd.lag} n_obs 不一致: {r_pd.n_obs} vs {r_pl.n_obs}"
-        )
+        assert abs(r_pd.ic_std - r_pl.ic_std) < 1e-6, f"lag={r_pd.lag} ic_std 偏差过大: {r_pd.ic_std} vs {r_pl.ic_std}"
+        assert r_pd.n_obs == r_pl.n_obs, f"lag={r_pd.lag} n_obs 不一致: {r_pd.n_obs} vs {r_pl.n_obs}"
 
 
 @pytest.mark.skill_factor_engine
@@ -269,10 +268,16 @@ def test_correlation_polars_vs_pandas_consistency(fe_optimizations_env):
     factor_names = [f"factor_{k}" for k in range(5)]
 
     res_pd = corr_mod.correlation_analysis(
-        df.copy(), factor_names=factor_names, max_correlation=0.99, backend="pandas",
+        df.copy(),
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="pandas",
     )
     res_pl = corr_mod.correlation_analysis(
-        df.copy(), factor_names=factor_names, max_correlation=0.99, backend="polars",
+        df.copy(),
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="polars",
     )
 
     # 矩阵一致性
@@ -303,6 +308,7 @@ def test_fallback_when_polars_missing(fe_optimizations_env, monkeypatch):
 
     # 注入 ImportError 让 polars 不可用
     import builtins
+
     orig_import = builtins.__import__
 
     def _fake_import(name, *args, **kwargs):
@@ -328,13 +334,9 @@ def test_auto_backend_detection(fe_optimizations_env, monkeypatch):
     monkeypatch.delenv("QUANT_FACTOR_BACKEND", raising=False)
 
     if _polars_available():
-        assert opt_mod.get_backend("auto") == "polars", (
-            "polars 已安装时 auto 应返回 polars"
-        )
+        assert opt_mod.get_backend("auto") == "polars", "polars 已安装时 auto 应返回 polars"
     else:
-        assert opt_mod.get_backend("auto") == "pandas", (
-            "polars 未安装时 auto 应返回 pandas"
-        )
+        assert opt_mod.get_backend("auto") == "pandas", "polars 未安装时 auto 应返回 pandas"
 
     # 显式 pandas / polars 不受 auto 影响
     assert opt_mod.get_backend("pandas") == "pandas"
@@ -367,9 +369,7 @@ def test_env_var_polars_selects_polars(fe_optimizations_env, monkeypatch):
     # 但由于 _DEFAULT_BACKEND 在模块加载时固化，需直接验证 resolve_backend 行为
     # resolve_backend(None) 应使用 _DEFAULT_BACKEND（已固化）
     # 这里直接验证 get_backend("polars") 行为正确
-    assert opt_mod.get_backend("polars") == "polars", (
-        "polars 已安装时 get_backend('polars') 应返回 polars"
-    )
+    assert opt_mod.get_backend("polars") == "polars", "polars 已安装时 get_backend('polars') 应返回 polars"
 
 
 # ---------------------------------------------------------------------------
@@ -388,10 +388,16 @@ def test_engine_correlation_analysis_backend_param(fe_optimizations_env):
     factor_names = [f"factor_{k}" for k in range(5)]
 
     res_pd = corr_mod.correlation_analysis(
-        df, factor_names=factor_names, max_correlation=0.99, backend="pandas",
+        df,
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="pandas",
     )
     res_pl = corr_mod.correlation_analysis(
-        df, factor_names=factor_names, max_correlation=0.99, backend="polars",
+        df,
+        factor_names=factor_names,
+        max_correlation=0.99,
+        backend="polars",
     )
 
     # 验证 selected_factors 集合一致

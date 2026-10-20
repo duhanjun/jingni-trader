@@ -12,6 +12,7 @@
 - 用 importlib 显式加载 data-engine/engine.py 为独立模块，避免与主调度器 engine.py 同名冲突
 - mock 掉可能存在的重量级第三方依赖（tushare/baostock/akshare）
 """
+
 from __future__ import annotations
 
 import os
@@ -39,8 +40,7 @@ def _load_data_engine_module():
     需要把 data-engine/scripts 注册为 sys.modules['scripts']，
     使 engine.py 顶层的 `from scripts.config import ...` 能解析到 data-engine/scripts。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -49,7 +49,8 @@ def _load_data_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -81,6 +82,7 @@ def _load_data_engine_module():
 # 共用辅助：构造合成 OHLCV 数据
 # ============================================================================
 
+
 def _make_synthetic_external_data():
     """构造 ctx.external_data，含 daily DataFrame"""
     codes = ["000001.SZ", "600000.SH"]
@@ -95,19 +97,26 @@ def _make_synthetic_external_data():
         highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n)))
         lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n)))
         vol = rng.randint(1_000_000, 10_000_000, n)
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": opens.round(2), "high": highs.round(2),
-            "low": lows.round(2), "close": closes.round(2),
-            "volume": vol,
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": opens.round(2),
+                    "high": highs.round(2),
+                    "low": lows.round(2),
+                    "close": closes.round(2),
+                    "volume": vol,
+                }
+            )
+        )
     return {"daily": pd.concat(frames, ignore_index=True), "source": "test"}
 
 
-def _make_ctx(stock_pool=None, start="2024-01-01", end="2024-06-30",
-              external_data=None):
+def _make_ctx(stock_pool=None, start="2024-01-01", end="2024-06-30", external_data=None):
     """构造 data-engine 标准输入 Context"""
     from scripts.context import Context
+
     ctx = Context(
         task_id="test_data",
         stock_pool=stock_pool if stock_pool is not None else ["000001.SZ", "600000.SH"],
@@ -122,6 +131,7 @@ def _make_ctx(stock_pool=None, start="2024-01-01", end="2024-06-30",
 # ============================================================================
 # L1 契约测试
 # ============================================================================
+
 
 @pytest.mark.skill_data_engine
 @pytest.mark.contract
@@ -151,8 +161,7 @@ class TestDataEngineRunContract:
 
         assert result["success"] is True, f"expected success, got: {result}"
         assert result["artifact_path"], "artifact_path 不应为空"
-        assert os.path.exists(result["artifact_path"]), \
-            f"产物文件应存在: {result['artifact_path']}"
+        assert os.path.exists(result["artifact_path"]), f"产物文件应存在: {result['artifact_path']}"
         # metadata 应包含 data_source
         assert "data_source" in result["metadata"]
         assert result["metadata"]["rows"] > 0
@@ -214,14 +223,14 @@ class TestDataEngineRunContract:
         """
         monkeypatch.setenv("QUANT_DATA_DIR", str(tmp_path))
         # 环境变量指定的链
-        monkeypatch.setenv("DATA_BACKENDS", "baostock,akshare,websearch")
+        monkeypatch.setenv("DATA_BACKENDS", "westock,local")
 
         data_engine_mod = _load_data_engine_module()
         external_data = _make_synthetic_external_data()
 
         # ── 场景 1: ctx.data_sources 非空 → 用 ctx 指定的链
         ctx = _make_ctx(external_data=external_data)
-        ctx.data_sources = ["websearch", "tushare"]  # 自定义优先级
+        ctx.data_sources = ["westock", "local"]  # 自定义优先级
 
         captured = {}
 
@@ -240,19 +249,20 @@ class TestDataEngineRunContract:
 
         with mock.patch.object(data_engine_mod, "DataEngine") as MockEngine:
             MockEngine.side_effect = lambda *a, **kw: type(
-                "E", (), {
+                "E",
+                (),
+                {
                     "__init__": fake_init,
                     "fetch_and_clean": fake_fetch,
                     "save_data": fake_save,
                     "backend": "external",
                     "is_synthetic": False,
                     "data_sources": kw.get("data_sources"),
-                }
+                },
             )(*a, **kw)
             data_engine_mod.run(ctx)
 
-        assert captured["data_sources"] == ["websearch", "tushare"], \
-            "ctx.data_sources 非空时应优先使用 ctx 指定的链"
+        assert captured["data_sources"] == ["westock", "local"], "ctx.data_sources 非空时应优先使用 ctx 指定的链"
 
         # ── 场景 2: ctx.data_sources 为 None → 走环境变量 DATA_BACKENDS
         ctx2 = _make_ctx(external_data=external_data)
@@ -261,20 +271,23 @@ class TestDataEngineRunContract:
 
         with mock.patch.object(data_engine_mod, "DataEngine") as MockEngine2:
             MockEngine2.side_effect = lambda *a, **kw: type(
-                "E", (), {
+                "E",
+                (),
+                {
                     "__init__": fake_init,
                     "fetch_and_clean": fake_fetch,
                     "save_data": fake_save,
                     "backend": "external",
                     "is_synthetic": False,
                     "data_sources": kw.get("data_sources"),
-                }
+                },
             )(*a, **kw)
             data_engine_mod.run(ctx2)
 
         # data_sources=None → DataEngine.__init__ 内部 fallback 到 DEFAULT_DATA_SOURCES（环境变量解析结果）
-        assert captured["data_sources"] is None, \
+        assert captured["data_sources"] is None, (
             "ctx.data_sources=None 时 run() 应传 None 给 DataEngine，由其内部走环境变量降级"
+        )
 
 
 if __name__ == "__main__":

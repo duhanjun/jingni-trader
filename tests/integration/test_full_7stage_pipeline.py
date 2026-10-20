@@ -15,8 +15,13 @@ PORTFOLIO → EXECUTION → REPORT），逐阶段执行并生成对应报告。
 - 使用临时 QUANT_WORK_DIR，避免污染真实 workspace
 - PORTFOLIO 阶段使用 hrp 优化方法（对合成数据稳健，有等权降级），
   避免 pypfopt max_sharpe 在随机数据下 infeasible
-- 标记 slow + integration + skill_master，CI 中归入夜间全量回归
+- 标记 slow + integration + skill_master + heavy + requires_sklearn + requires_network：
+  该用例真实加载 sklearn 训练模型并接入 mlflow，在 Windows 原生栈下 MODEL 阶段会触发
+  mlflow 原生死锁（faulthandler 亦无法打断），导致全量 pytest 挂起。故归入 heavy 批次，
+  默认离线子集（pytest tests -m "not ... requires_sklearn and not requires_network ..."）
+  会跳过本类，避免拖垮 CI；仅在具备原生栈的 CI 全量回归中运行。
 """
+
 from __future__ import annotations
 
 import os
@@ -26,13 +31,6 @@ import json
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本目录用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
-pytestmark = [
-    pytest.mark.heavy,
-]
 
 
 def _restore_real_sklearn():
@@ -46,9 +44,7 @@ def _restore_real_sklearn():
     import importlib
 
     # 先清除 conftest 注入的 mock 条目（MagicMock 无 __spec__，需先移除才能探测）
-    mock_keys = [
-        k for k in list(sys.modules) if k == "sklearn" or k.startswith("sklearn.")
-    ]
+    mock_keys = [k for k in list(sys.modules) if k == "sklearn" or k.startswith("sklearn.")]
     for k in mock_keys:
         sys.modules.pop(k, None)
 
@@ -85,12 +81,19 @@ def _build_synthetic_external_data(n_codes: int = 10):
         highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n)))
         lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n)))
         vol = rng.randint(1_000_000, 10_000_000, n)
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": opens.round(2), "high": highs.round(2),
-            "low": lows.round(2), "close": closes.round(2),
-            "volume": vol,
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": opens.round(2),
+                    "high": highs.round(2),
+                    "low": lows.round(2),
+                    "close": closes.round(2),
+                    "volume": vol,
+                }
+            )
+        )
     return pd.concat(frames, ignore_index=True)
 
 
@@ -115,6 +118,9 @@ def _setup_env(monkeypatch, tmp_path):
 @pytest.mark.integration
 @pytest.mark.skill_master
 @pytest.mark.slow
+@pytest.mark.heavy
+@pytest.mark.requires_sklearn
+@pytest.mark.requires_network
 class TestFull7StagePipeline:
     """完整策略意图 → 7 个子 skill → 报告生成的端到端测试。"""
 
@@ -122,7 +128,7 @@ class TestFull7StagePipeline:
     STAGE_ARTIFACTS = {
         "DATA": "cleaned_data.parquet",
         "FACTOR": "factor_data.parquet",
-        "MODEL": "model.pkl",           # 实际是带时间戳的 model_*.pkl，单独校验
+        "MODEL": "model.pkl",  # 实际是带时间戳的 model_*.pkl，单独校验
         "BACKTEST": "backtest_result.json",
         "PORTFOLIO": "portfolio_weights.json",
         "EXECUTION": "trade_log.jsonl",
@@ -133,24 +139,20 @@ class TestFull7StagePipeline:
         """策略构建意图应路由到完整 7 阶段管线。"""
         _setup_env(monkeypatch, tmp_path)
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("帮我用近3年A股数据做一个20日反转因子选股回测")
         assert ctx.metadata["strategy_required"] is True
-        assert ctx.target_stages == [
-            "DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"
-        ]
+        assert ctx.target_stages == ["DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"]
 
-    def test_full_7stage_pipeline_executes_and_generates_report(
-        self, tmp_path, monkeypatch
-    ):
+    def test_full_7stage_pipeline_executes_and_generates_report(self, tmp_path, monkeypatch):
         """完整 7 阶段管线应全部执行成功并生成各阶段产物与报告。"""
-        work_dir = _setup_env(monkeypatch, tmp_path)
+        _setup_env(monkeypatch, tmp_path)
 
         import engine
+
         master = engine.MasterEngine()
-        ctx = master.parse_intent(
-            "帮我用近3年A股数据做一个20日反转因子选股回测，并优化组合实盘执行"
-        )
+        ctx = master.parse_intent("帮我用近3年A股数据做一个20日反转因子选股回测，并优化组合实盘执行")
         ctx.stock_pool = [f"{i:06d}.SZ" for i in range(1, 11)]
         ctx.start_date = "2023-01-01"
         ctx.end_date = "2024-06-30"
@@ -167,7 +169,13 @@ class TestFull7StagePipeline:
         assert result.get("success") is True, f"管道未成功: {result.get('summary')}"
         assert result.get("failed_stages") == [], f"存在失败阶段: {result.get('failed_stages')}"
         assert result.get("completed_stages") == [
-            "DATA", "FACTOR", "MODEL", "BACKTEST", "PORTFOLIO", "EXECUTION", "REPORT"
+            "DATA",
+            "FACTOR",
+            "MODEL",
+            "BACKTEST",
+            "PORTFOLIO",
+            "EXECUTION",
+            "REPORT",
         ]
 
         # 2) 每个阶段产物文件真实落盘
@@ -189,15 +197,14 @@ class TestFull7StagePipeline:
         # 5) 归档目录含 pipeline_summary.md（复盘/审计契约）
         archive_dir = result.get("archive_dir", "")
         assert archive_dir and os.path.isdir(archive_dir), "应生成归档目录"
-        assert os.path.isfile(os.path.join(archive_dir, "pipeline_summary.md")), (
-            "归档目录应含 pipeline_summary.md"
-        )
+        assert os.path.isfile(os.path.join(archive_dir, "pipeline_summary.md")), "归档目录应含 pipeline_summary.md"
 
     def test_report_html_has_real_content(self, tmp_path, monkeypatch):
         """生成的报告 HTML 不应是空壳（应包含回测绩效内容）。"""
-        work_dir = _setup_env(monkeypatch, tmp_path)
+        _setup_env(monkeypatch, tmp_path)
 
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("用近3年A股数据做20日反转因子选股回测，优化组合并实盘执行")
         ctx.stock_pool = [f"{i:06d}.SZ" for i in range(1, 11)]

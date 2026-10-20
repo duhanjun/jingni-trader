@@ -351,9 +351,16 @@ def test_akshare_hfq_explicit_passthrough():
         return pd.DataFrame(
             {
                 "日期": ["2026-08-14"],
-                "开盘": [1355], "收盘": [1341.99], "最高": [1359], "最低": [1338.14],
-                "成交量": [29853], "成交额": [4024070000], "振幅": [1.5],
-                "涨跌幅": [1.0], "涨跌额": [13], "换手率": [0.2],
+                "开盘": [1355],
+                "收盘": [1341.99],
+                "最高": [1359],
+                "最低": [1338.14],
+                "成交量": [29853],
+                "成交额": [4024070000],
+                "振幅": [1.5],
+                "涨跌幅": [1.0],
+                "涨跌额": [13],
+                "换手率": [0.2],
             }
         )
 
@@ -362,8 +369,13 @@ def test_akshare_hfq_explicit_passthrough():
         calls["min"].append(k.get("adjust")),
         pd.DataFrame(
             {
-                "时间": ["2026-08-14 09:35"], "开盘": [1355], "收盘": [1356],
-                "最高": [1357], "最低": [1354], "成交量": [1000], "成交额": [1355000],
+                "时间": ["2026-08-14 09:35"],
+                "开盘": [1355],
+                "收盘": [1356],
+                "最高": [1357],
+                "最低": [1354],
+                "成交量": [1000],
+                "成交额": [1355000],
             }
         ),
     )[1]
@@ -371,12 +383,21 @@ def test_akshare_hfq_explicit_passthrough():
         calls["etf"].append(k.get("adjust")),
         pd.DataFrame(
             {
-                "日期": ["2026-08-14"], "开盘": [1355], "收盘": [1341.99], "最高": [1359],
-                "最低": [1338.14], "成交量": [29853], "成交额": [4024070000], "振幅": [1.5],
-                "涨跌幅": [1.0], "涨跌额": [13], "换手率": [0.2],
+                "日期": ["2026-08-14"],
+                "开盘": [1355],
+                "收盘": [1341.99],
+                "最高": [1359],
+                "最低": [1338.14],
+                "成交量": [29853],
+                "成交额": [4024070000],
+                "振幅": [1.5],
+                "涨跌幅": [1.0],
+                "涨跌额": [13],
+                "换手率": [0.2],
             }
         ),
     )[1]
+
     # 回退链：stock_zh_a_hist 抛错 → 触发 stock_zh_a_daily（记录其 adjust）
     def _hist_fail_then_fallback(symbol, period, start_date, end_date, adjust):
         if period == "daily" and symbol == "600519":
@@ -384,9 +405,17 @@ def test_akshare_hfq_explicit_passthrough():
         calls["daily_hist"].append(adjust)
         return pd.DataFrame(
             {
-                "日期": ["2026-08-14"], "开盘": [1355], "收盘": [1341.99], "最高": [1359],
-                "最低": [1338.14], "成交量": [29853], "成交额": [4024070000], "振幅": [1.5],
-                "涨跌幅": [1.0], "涨跌额": [13], "换手率": [0.2],
+                "日期": ["2026-08-14"],
+                "开盘": [1355],
+                "收盘": [1341.99],
+                "最高": [1359],
+                "最低": [1338.14],
+                "成交量": [29853],
+                "成交额": [4024070000],
+                "振幅": [1.5],
+                "涨跌幅": [1.0],
+                "涨跌额": [13],
+                "换手率": [0.2],
             }
         )
 
@@ -395,9 +424,15 @@ def test_akshare_hfq_explicit_passthrough():
         calls["daily_fallback"].append(k.get("adjust")),
         pd.DataFrame(
             {
-                "date": ["2026-08-14"], "open": [1355], "close": [1341.99], "high": [1359],
-                "low": [1338.14], "volume": [29853], "amount": [4024070000],
-                "change_pct": [1.0], "turnover_rate": [0.2],
+                "date": ["2026-08-14"],
+                "open": [1355],
+                "close": [1341.99],
+                "high": [1359],
+                "low": [1338.14],
+                "volume": [29853],
+                "amount": [4024070000],
+                "change_pct": [1.0],
+                "turnover_rate": [0.2],
             }
         ),
     )[1]
@@ -421,4 +456,6 @@ def test_akshare_hfq_explicit_passthrough():
 
         # 分钟线直连：stock_zh_a_hist_min_em 收到 adjust="hfq"
         adapter.get_kline(["000001.SZ"], period="m5", start_date="2026-08-01", end_date="2026-08-14", adjust="hfq")
-        assert calls["min"] and calls["min"][-1] == "hfq", f"stock_zh_a_hist_min_em adjust 应为 hfq，实际 {calls['min']}"
+        assert calls["min"] and calls["min"][-1] == "hfq", (
+            f"stock_zh_a_hist_min_em adjust 应为 hfq，实际 {calls['min']}"
+        )

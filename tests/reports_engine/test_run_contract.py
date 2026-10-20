@@ -7,6 +7,7 @@
 reports-engine 的设计是"尽力而为"——即使没有上游产物，也应生成一份基础报告，
 不抛异常。本测试验证这一关键契约。
 """
+
 from __future__ import annotations
 
 import os
@@ -55,7 +56,8 @@ def _load_reports_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -115,6 +117,185 @@ class TestReportsEngineRunContract:
 
         for field in ("success", "artifact_path", "metadata", "error"):
             assert field in result, f"result 缺少必需字段: {field}"
+
+
+@pytest.mark.skill_reports_engine
+@pytest.mark.contract
+class TestReportV1SchemaConformance:
+    """OPEN-2026-0815-04 回归：reports-engine 出口 metadata 须过 ReportV1 校验。
+
+    历史问题：report HTML 已生成但未过结构化 schema 校验（pydantic extra_forbidden /
+    field missing），日志出现 `schemas: [REPORT] schema 校验失败 (ReportV1)`。
+    根因：各 _run_* 分支返回 metadata 仅含 plugin_id/report_type 等，与 ReportV1 契约
+    （version/path/template/stock_pool/asof + 可选兼容字段）不对齐。
+    修复点：run() 经 _to_reportv1_metadata 归一化为 ReportV1 形状。本类直接对归一化
+    函数做契约测试，覆盖各分支原始 metadata → 归一化后须通过 ReportV1 校验
+    （无 extra_forbidden、无 missing）。
+    """
+
+    @staticmethod
+    def _load_reportv1():
+        """加载主项目 scripts.schemas.ReportV1（与 master engine 校验同源）。
+
+        注意：reports-engine 加载后 sys.modules["scripts"] 已被占用为其自带 scripts
+        包，故此处按绝对路径显式加载主项目 schemas 模块，避免命名冲突。
+        """
+        schema_path = os.path.join(ROOT, "scripts", "schemas.py")
+        spec = ilu.spec_from_file_location("jingni_schemas", schema_path)
+        mod = ilu.module_from_spec(spec)
+        sys.modules["jingni_schemas"] = mod
+        spec.loader.exec_module(mod)
+        return mod.ReportV1, mod.validate_payload
+
+    def _ctx(self):
+        Context = _get_context_class()
+        return Context(
+            task_id="test_reportv1",
+            stock_pool=["000001.SZ", "600000.SH"],
+            start_date="2024-01-01",
+            end_date="2024-06-30",
+        )
+
+    def test_plugin_metadata_normalized_to_reportv1(self, monkeypatch, tmp_path):
+        """单插件路径原始 metadata（plugin_id/report_type）归一化后过 ReportV1。"""
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        raw = {
+            "success": True,
+            "artifact_path": str(tmp_path / "report.html"),
+            "metadata": {"plugin_id": "technical_report", "report_type": "technical"},
+        }
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        ReportV1, validate_payload = self._load_reportv1()
+        is_valid, err = validate_payload(normalized, ReportV1)
+        assert is_valid, f"单插件归一化 metadata 不符合 ReportV1: {err}"
+        # 基字段齐全 + 兼容字段透传
+        assert normalized["version"] == "ReportV1"
+        assert normalized["template"] in ("technical", "fundamental", "both")
+        assert normalized["stock_pool"] == ["000001.SZ", "600000.SH"]
+        assert normalized["asof"] == "2024-06-30"  # 取 end_date
+        assert normalized["plugin_id"] == "technical_report"
+        assert normalized["report_type"] == "technical"
+
+    def test_both_aggregation_metadata_normalized(self, monkeypatch, tmp_path):
+        """both 聚合路径原始 metadata（all_artifacts/report_data_path）归一化。"""
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        ctx.metadata["report_template"] = "both"
+        raw = {
+            "success": True,
+            "artifact_path": str(tmp_path / "technical_report.html"),
+            "metadata": {
+                "report_template": "both",
+                "report_data_path": str(tmp_path / "report_data.json"),
+                "all_artifacts": [str(tmp_path / "technical_report.html"), str(tmp_path / "fundamental_report.html")],
+                "llm_status": "skipped",
+            },
+        }
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        ReportV1, validate_payload = self._load_reportv1()
+        is_valid, err = validate_payload(normalized, ReportV1)
+        assert is_valid, f"both 聚合归一化 metadata 不符合 ReportV1: {err}"
+        assert normalized["template"] == "both"
+        assert normalized["all_artifacts"]  # 多产物清单保留
+        assert normalized["report_data_path"].endswith("report_data.json")
+
+    def test_enhanced_execution_metadata_normalized(self, monkeypatch, tmp_path):
+        """执行监控增强分支 metadata（mode/orders_executed 等）归一化。"""
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        raw = {
+            "success": True,
+            "artifact_path": str(tmp_path / "execution_report.html"),
+            "metadata": {
+                "report_type": "execution",
+                "mode": "paper",
+                "orders_executed": 2,
+                "orders_failed": 0,
+            },
+        }
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        ReportV1, validate_payload = self._load_reportv1()
+        is_valid, err = validate_payload(normalized, ReportV1)
+        assert is_valid, f"execution 归一化 metadata 不符合 ReportV1: {err}"
+        assert normalized["mode"] == "paper"
+        assert normalized["orders_executed"] == 2
+
+    def test_backtest_metadata_normalized(self, monkeypatch, tmp_path):
+        """回测分支 metadata（metrics/num_charts）归一化。"""
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        raw = {
+            "success": True,
+            "artifact_path": str(tmp_path / "report.html"),
+            "metadata": {
+                "report_type": "backtest",
+                "metrics": {"sharpe_ratio": 1.1},
+                "report_data_path": str(tmp_path / "report_data.json"),
+                "num_charts": 3,
+            },
+        }
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        ReportV1, validate_payload = self._load_reportv1()
+        is_valid, err = validate_payload(normalized, ReportV1)
+        assert is_valid, f"backtest 归一化 metadata 不符合 ReportV1: {err}"
+        assert normalized["metrics"] == {"sharpe_ratio": 1.1}
+        assert normalized["num_charts"] == 3
+
+    def test_empty_metadata_does_not_crash(self, monkeypatch, tmp_path):
+        """空 metadata（失败分支）归一化不抛异常且版本字段正确。"""
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        raw = {"success": False, "artifact_path": "", "metadata": {}}
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        assert normalized["version"] == "ReportV1"
+        assert normalized["template"] == "both"  # 默认值
+
+    def test_skipped_metadata_normalized_to_reportv1(self, monkeypatch, tmp_path):
+        """W3（新增 #17）：报告级 skipped 契约透传后仍过 ReportV1。
+
+        为什么必须锁这一条：
+        `ReportV1` 是 `extra="forbid"`，而 `_to_reportv1_metadata` 只透传
+        `_passthrough_optional` 白名单里的键。skipped / skip_reason /
+        skip_message 三个键若**任一处**漏加——schema 侧漏声明会判
+        extra_forbidden，白名单侧漏加会被静默丢弃——master 管线与定时任务
+        就读不到 skip，P0 会在消费侧原地复活（且是无日志的静默复活）。
+
+        故此处双向锁定：① 归一化后过 ReportV1 校验；② 三个键都在；
+        ③ 零产物路径（artifact_path 为 ""）不得破坏基字段。
+        """
+        monkeypatch.setenv("QUANT_REPORT_DIR", str(tmp_path))
+        reports_mod = _load_reports_engine_module()
+        ctx = self._ctx()
+        raw = {
+            "success": True,  # 阶段没失败，只是这份报告按契约跳过
+            "artifact_path": "",  # 零产物
+            "metadata": {
+                "report_type": "attribution",
+                "skipped": True,
+                "skip_reason": "NO_FILL_IN_WINDOW",
+                "skip_message": "本轮无成交记录可归因：EXECUTION 本轮成交 0 笔",
+                "orders_executed": 0,
+                "llm_status": "skipped",
+            },
+        }
+        normalized = reports_mod._to_reportv1_metadata(ctx, raw)
+        ReportV1, validate_payload = self._load_reportv1()
+        is_valid, err = validate_payload(normalized, ReportV1)
+        assert is_valid, f"skipped 归一化 metadata 不符合 ReportV1: {err}"
+        # 契约三件套必须活着穿到消费方（缺任一即静默失效）
+        assert normalized["skipped"] is True
+        assert normalized["skip_reason"] == "NO_FILL_IN_WINDOW"
+        assert normalized["skip_message"].startswith("本轮无成交记录可归因")
+        # 基字段不受零产物影响
+        assert normalized["version"] == "ReportV1"
+        assert normalized["path"] == ""
+        assert normalized["report_type"] == "attribution"
 
 
 if __name__ == "__main__":

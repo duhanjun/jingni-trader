@@ -14,6 +14,7 @@ WebSearch 适配器（终极数据源）
 - 解析依赖正则/LLM，复杂数据点可能失败
 - 适合"补缺"而非"主源"
 """
+
 from __future__ import annotations
 
 import logging
@@ -42,6 +43,15 @@ class WebSearchAdapter(BaseDataProvider):
     """
 
     SUPPORTED_DATA_TYPES = {"daily", "financial"}
+
+    # ⚠️ 能力声明（OPEN-2026-0830-01 / F5）：**无**全市场股票列表能力。
+    # 搜索引擎一次只能查一个标的的一个数据点，拿不到「全市场标的清单」——
+    # 这不是没实现，而是该通道**在原理上**提供不了这个能力。
+    #
+    # 声明为 False 后，上层（DataEngine._get_stock_list）可**按能力**在
+    # data_sources 链内挑源，而不是先撞上 get_stock_list 的异常再靠
+    # 降级规则表碰运气（后者依赖异常类型是否恰好命中规则表，脆弱且不显式）。
+    SUPPORTS_STOCK_LIST = False
 
     def __init__(self, web_search_fn: WebSearchFn | None = None):
         """
@@ -181,10 +191,20 @@ class WebSearchAdapter(BaseDataProvider):
         return pd.DataFrame(rows)
 
     def get_stock_list(self) -> pd.DataFrame:
+        """全市场股票列表：**本适配器不具备该能力**（SUPPORTS_STOCK_LIST=False）。
+
+        为何抛异常而不返回空表（OPEN-2026-0830-01 / F5）：
+          返回空表会让「取不到列表」与「市场确实没有标的」混为一谈，上层无从
+          区分；显式抛错 + 能力声明 False 让上层能**提前跳过**本源，
+          而不是先调用再猜失败原因。故二者必须同时存在：
+            · SUPPORTS_STOCK_LIST=False —— 供上层按能力挑源（首选路径）
+            · 本方法抛 DataSourceError —— 兜底，防止有人绕过能力声明直接调用
         """
-        WebSearch 不适合拉全市场列表，应避免调用
-        """
-        raise DataSourceError("websearch", "WebSearchAdapter 不支持 get_stock_list（请使用 baostock 或 akshare）")
+        raise DataSourceError(
+            "websearch",
+            "WebSearchAdapter 不支持 get_stock_list（搜索引擎无法提供全市场标的清单；"
+            "请使用 baostock / akshare / westock 等具备列表能力的源）",
+        )
 
     def get_adj_factor(self, symbols, start_date, end_date):
         return pd.DataFrame()

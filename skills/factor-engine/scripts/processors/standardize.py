@@ -6,12 +6,12 @@
 
 按日期截面处理，避免跨时序数据泄露。
 """
+
 from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List
 
-import numpy as np
 import pandas as pd
 
 from scripts.processors.base import Processor, ProcessContext
@@ -40,17 +40,25 @@ class StandardizeProcessor(Processor):
     ) -> None:
         super().__init__(method=method, factor_names=factor_names, **kwargs)
         if method not in ("zscore", "minmax"):
-            raise ValueError(
-                f"StandardizeProcessor 不支持的 method: {method}（可选 zscore/minmax）"
-            )
+            raise ValueError(f"StandardizeProcessor 不支持的 method: {method}（可选 zscore/minmax）")
         self.method = method
         self.factor_names = list(factor_names) if factor_names else None
 
     def _infer_factor_names(self, df: pd.DataFrame) -> List[str]:
         if self.factor_names:
             return [f for f in self.factor_names if f in df.columns]
-        exclude = {"code", "date", "industry", "estimated_mv", "money_flow_raw",
-                   "ret_1d", "ret_5d", "ret_20d", "ret_60d", "turnover_5d"}
+        exclude = {
+            "code",
+            "date",
+            "industry",
+            "estimated_mv",
+            "money_flow_raw",
+            "ret_1d",
+            "ret_5d",
+            "ret_20d",
+            "ret_60d",
+            "turnover_5d",
+        }
         return [c for c in df.columns if c not in exclude]
 
     def __call__(self, df: pd.DataFrame, ctx: ProcessContext) -> pd.DataFrame:
@@ -73,17 +81,17 @@ class StandardizeProcessor(Processor):
                 result[f] = result[f].fillna(0.0)
         else:  # minmax
             for f in factors:
+
                 def _minmax(s: pd.Series) -> pd.Series:
                     lo, hi = s.min(), s.max()
                     if hi - lo == 0:
                         return pd.Series(0.0, index=s.index)
                     return (s - lo) / (hi - lo)
+
                 result[f] = result.groupby("date")[f].transform(_minmax)
                 result[f] = result[f].fillna(0.0)
 
-        logger.info(
-            f"StandardizeProcessor: 完成 {len(factors)} 个因子标准化 (method={self.method})"
-        )
+        logger.info(f"StandardizeProcessor: 完成 {len(factors)} 个因子标准化 (method={self.method})")
         return result
 
     def describe(self) -> Dict[str, Any]:

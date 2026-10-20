@@ -18,6 +18,7 @@ test_pipeline_minimal.py 中覆盖）：
 - 使用临时 QUANT_WORK_DIR，避免污染真实归档目录
 - 使用 monkeypatch 隔离环境变量，pytest 自动清理
 """
+
 from __future__ import annotations
 
 import json
@@ -26,19 +27,21 @@ import sys
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存问题）。
-# 本目录用例真实拉起多阶段管线，会触发 mlflow / 原生扩展共存导致的挂起或段错误，
-# 故统一标记 heavy，由 CI 的 heavy-regression job 按目录分批单进程执行。
+# 本文件所有用例真实调用 MasterEngine.run_pipeline，触发 cvxpy/pypfopt 等原生扩展
+# 跨进程加载；Windows 原生栈下多 run_pipeline 同进程会触发 access violation 段错误
+# （OPEN-2026-0814-13 原生 SDK 共存问题）。归入 heavy 批次以进程隔离运行，默认安全子集跳过。
 pytestmark = [
     pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
 ]
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # ============================================================================
 # 共享辅助：构造合成数据 + 运行管道前缀
 # ============================================================================
+
 
 def _build_synthetic_daily():
     """构造最小可用 OHLCV DataFrame，注入 ctx.external_data 以确定性跑通 DATA 阶段。"""
@@ -57,12 +60,19 @@ def _build_synthetic_daily():
         highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n)))
         lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n)))
         vol = rng.randint(1_000_000, 10_000_000, n)
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": opens.round(2), "high": highs.round(2),
-            "low": lows.round(2), "close": closes.round(2),
-            "volume": vol,
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": opens.round(2),
+                    "high": highs.round(2),
+                    "low": lows.round(2),
+                    "close": closes.round(2),
+                    "volume": vol,
+                }
+            )
+        )
     return pd.concat(frames, ignore_index=True)
 
 
@@ -106,7 +116,6 @@ def _run_pipeline_prefix(stages: list[str], monkeypatch, tmp_path):
     # 2) 清理所有 scripts.* 和 engine 缓存
     # 3) 用 importlib.util 显式重新注册主 scripts 包（指向 ROOT/scripts）
     # 4) 用 importlib.util 显式重新加载根目录的 engine.py
-    import importlib
     import importlib.util as _ilu
 
     # (1) 清理 sys.path 中被注入的子 skill 目录
@@ -124,7 +133,8 @@ def _run_pipeline_prefix(stages: list[str], monkeypatch, tmp_path):
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         _spec = _ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         _pkg = _ilu.module_from_spec(_spec)
@@ -133,6 +143,7 @@ def _run_pipeline_prefix(stages: list[str], monkeypatch, tmp_path):
         _spec.loader.exec_module(_pkg)
     else:
         import types
+
         _pkg = types.ModuleType("scripts")
         _pkg.__path__ = [scripts_dir]
         sys.modules["scripts"] = _pkg
@@ -159,6 +170,7 @@ def _run_pipeline_prefix(stages: list[str], monkeypatch, tmp_path):
 # ============================================================================
 # L3-1: DATA → FACTOR
 # ============================================================================
+
 
 @pytest.mark.integration
 @pytest.mark.skill_data_engine
@@ -217,6 +229,7 @@ class TestDataToFactorContract:
 # L3-2: FACTOR → BACKTEST
 # ============================================================================
 
+
 @pytest.mark.integration
 @pytest.mark.skill_factor_engine
 @pytest.mark.skill_backtest_engine
@@ -232,28 +245,24 @@ class TestFactorToBacktestContract:
 
     def test_backtest_reads_factor_and_produces_result_json(self, tmp_path, monkeypatch):
         """BACKTEST 读取 FACTOR 产物，产出 backtest_result.json"""
-        results, ctx, work_dir = _run_pipeline_prefix(
-            ["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path
-        )
+        results, ctx, work_dir = _run_pipeline_prefix(["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path)
         assert results["success"] is True
 
         bt_path = ctx.artifacts.get("BACKTEST")
         assert bt_path and os.path.exists(bt_path), f"BACKTEST 产物缺失: {bt_path}"
 
-        with open(bt_path, "r", encoding="utf-8") as f:
+        with open(bt_path, encoding="utf-8") as f:
             bt = json.load(f)
         for key in ("metrics", "backend", "timestamp"):
             assert key in bt, f"backtest_result.json 缺少字段: {key}"
 
     def test_backtest_metrics_has_required_fields(self, tmp_path, monkeypatch):
         """backtest_result.json 的 metrics 包含核心绩效指标"""
-        results, ctx, work_dir = _run_pipeline_prefix(
-            ["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path
-        )
+        results, ctx, work_dir = _run_pipeline_prefix(["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path)
         assert results["success"] is True
 
         bt_path = ctx.artifacts.get("BACKTEST")
-        with open(bt_path, "r", encoding="utf-8") as f:
+        with open(bt_path, encoding="utf-8") as f:
             bt = json.load(f)
         metrics = bt.get("metrics", {})
         for key in ("total_return", "annual_return", "sharpe_ratio", "max_drawdown"):
@@ -261,9 +270,7 @@ class TestFactorToBacktestContract:
 
     def test_equity_curve_parquet_exists_alongside_backtest(self, tmp_path, monkeypatch):
         """equity_curve.parquet 与 backtest_result.json 同目录（REPORT 依赖此约定）"""
-        results, ctx, work_dir = _run_pipeline_prefix(
-            ["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path
-        )
+        results, ctx, work_dir = _run_pipeline_prefix(["DATA", "FACTOR", "BACKTEST"], monkeypatch, tmp_path)
         assert results["success"] is True
 
         bt_path = ctx.artifacts.get("BACKTEST")
@@ -272,6 +279,7 @@ class TestFactorToBacktestContract:
         assert os.path.exists(equity_path), f"equity_curve.parquet 缺失: {equity_path}"
 
         import pandas as pd
+
         eq = pd.read_parquet(equity_path)
         assert "date" in eq.columns and "equity" in eq.columns
 
@@ -279,6 +287,7 @@ class TestFactorToBacktestContract:
 # ============================================================================
 # L3-3: BACKTEST → PORTFOLIO
 # ============================================================================
+
 
 @pytest.mark.integration
 @pytest.mark.skill_backtest_engine
@@ -311,7 +320,7 @@ class TestBacktestToPortfolioContract:
         assert results["success"] is True
 
         pf_path = ctx.artifacts.get("PORTFOLIO")
-        with open(pf_path, "r", encoding="utf-8") as f:
+        with open(pf_path, encoding="utf-8") as f:
             weights = json.load(f)
         assert isinstance(weights, dict), "portfolio_weights.json 应为 dict"
         assert len(weights) > 0, "权重 dict 不应为空"
@@ -337,6 +346,7 @@ class TestBacktestToPortfolioContract:
 # L3-4: PORTFOLIO → EXECUTION
 # ============================================================================
 
+
 @pytest.mark.integration
 @pytest.mark.skill_portfolio_risk_engine
 @pytest.mark.skill_execution_monitor_engine
@@ -353,7 +363,8 @@ class TestPortfolioToExecutionContract:
         """EXECUTION 读取 PORTFOLIO 产物，产出 audit log"""
         results, ctx, work_dir = _run_pipeline_prefix(
             ["DATA", "FACTOR", "BACKTEST", "PORTFOLIO", "EXECUTION"],
-            monkeypatch, tmp_path,
+            monkeypatch,
+            tmp_path,
         )
         assert results["success"] is True
         assert "EXECUTION" in results["completed_stages"]
@@ -365,12 +376,13 @@ class TestPortfolioToExecutionContract:
         """audit log（JSONL）每行是一条订单记录，含必需字段"""
         results, ctx, work_dir = _run_pipeline_prefix(
             ["DATA", "FACTOR", "BACKTEST", "PORTFOLIO", "EXECUTION"],
-            monkeypatch, tmp_path,
+            monkeypatch,
+            tmp_path,
         )
         assert results["success"] is True
 
         exec_path = ctx.artifacts.get("EXECUTION")
-        with open(exec_path, "r", encoding="utf-8") as f:
+        with open(exec_path, encoding="utf-8") as f:
             lines = [json.loads(line) for line in f if line.strip()]
         assert len(lines) > 0, "audit log 不应为空"
 
@@ -382,7 +394,8 @@ class TestPortfolioToExecutionContract:
         """EXECUTION metadata 含 orders_executed 计数"""
         results, ctx, work_dir = _run_pipeline_prefix(
             ["DATA", "FACTOR", "BACKTEST", "PORTFOLIO", "EXECUTION"],
-            monkeypatch, tmp_path,
+            monkeypatch,
+            tmp_path,
         )
         assert results["success"] is True
 
@@ -396,6 +409,7 @@ class TestPortfolioToExecutionContract:
 # ============================================================================
 # L3-5: BACKTEST → REPORT
 # ============================================================================
+
 
 @pytest.mark.integration
 @pytest.mark.skill_backtest_engine
@@ -411,9 +425,7 @@ class TestBacktestToReportContract:
 
     def test_report_reads_backtest_and_produces_html(self, tmp_path, monkeypatch):
         """REPORT 读取 BACKTEST 产物，产出 report.html"""
-        results, ctx, work_dir = _run_pipeline_prefix(
-            ["DATA", "FACTOR", "BACKTEST", "REPORT"], monkeypatch, tmp_path
-        )
+        results, ctx, work_dir = _run_pipeline_prefix(["DATA", "FACTOR", "BACKTEST", "REPORT"], monkeypatch, tmp_path)
         assert results["success"] is True
         assert "REPORT" in results["completed_stages"]
 
@@ -421,21 +433,19 @@ class TestBacktestToReportContract:
         assert rpt_path and os.path.exists(rpt_path), f"REPORT 产物缺失: {rpt_path}"
         assert rpt_path.endswith(".html"), f"REPORT 产物应为 .html: {rpt_path}"
 
-        with open(rpt_path, "r", encoding="utf-8") as f:
+        with open(rpt_path, encoding="utf-8") as f:
             content = f.read()
         assert len(content) > 0, "report.html 不应为空"
 
     def test_report_data_json_has_metrics(self, tmp_path, monkeypatch):
         """report_data.json 含 metrics 字段"""
-        results, ctx, work_dir = _run_pipeline_prefix(
-            ["DATA", "FACTOR", "BACKTEST", "REPORT"], monkeypatch, tmp_path
-        )
+        results, ctx, work_dir = _run_pipeline_prefix(["DATA", "FACTOR", "BACKTEST", "REPORT"], monkeypatch, tmp_path)
         assert results["success"] is True
 
         rpt_meta = ctx.metadata.get("REPORT", {})
         report_data_path = rpt_meta.get("report_data_path")
         if report_data_path and os.path.exists(report_data_path):
-            with open(report_data_path, "r", encoding="utf-8") as f:
+            with open(report_data_path, encoding="utf-8") as f:
                 rpt_data = json.load(f)
             assert "metrics" in rpt_data, "report_data.json 缺少 metrics"
             assert "generated_at" in rpt_data, "report_data.json 缺少 generated_at"

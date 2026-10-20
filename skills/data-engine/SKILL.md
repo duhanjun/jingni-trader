@@ -33,7 +33,7 @@ metadata:
           required: false
           default: "local,westock,baostock,akshare,websearch"
         - name: DATA_BACKEND
-          description: 单源模式（不降级），与 DATA_BACKENDS 互斥
+          description: （兼容）首选源模式——把该源置顶，默认降级链仍追加在后兜底；与 DATA_BACKENDS 互斥（严格单源请改用 DATA_BACKENDS=<单个源>）
           required: false
         - name: ALLOW_SYNTHETIC_FALLBACK
           description: 全部数据源失败时生成模拟数据兜底（默认关闭，需 true 才启用；关闭时显式报错不合成）
@@ -221,6 +221,137 @@ external_data → ctx.data_sources → DATA_BACKENDS → local,westock,baostock,
 | debt_ratio, current_ratio, quick_ratio, ocf | 偿债能力与现金流 |
 | industry, name | 行业与名称 |
 
+### get_limit_up_pool() 涨停池/打板情绪（data_type: `market_limit_up_pool`）
+
+> REQ-CITONG-RESUME（2026-09-02 实测落地）：走 **akshare**（东财 zt_pool 五池：
+> 涨停 / 昨日涨停 / 强势 / 炸板 / 跌停）。akshare 是 IC-031 默认免费链已内置档位，
+> **零新依赖**；westock/baostock 无此通道，web_search 只可用于非结构化的「涨停复盘」，
+> 拿它补结构化涨停池与 IC-031 冲突。
+
+**调用**：`adapter.get_limit_up_pool(trade_date="20260902")`（全市场截面，**不按 symbols 过滤**；
+空串 = 当日，盘中为实时快照）。每行 = (trade_date, pool, code)。
+
+| 字段组 | 字段 |
+|---|---|
+| 主键 | trade_date, pool（`limit_up`/`previous`/`strong`/`zabang`/`dieting`）, code, name, industry |
+| 行情 | change_pct, last_price, limit_up_price, amount, circ_mv, total_mv, turnover_rate, speed, amplitude, volume_ratio, is_new_high, pe_dynamic |
+| 封板强度 | **seal_funds（封板资金）**, break_count（炸板次数）, open_count, first_seal_time, last_seal_time, prev_seal_time, continuous_boards（连板数）, zt_stats（涨停统计 "N/M"）, on_board_amount |
+| 派生 | **seal_amount_ratio（封成比 = 封板资金/成交额）**, seal_circ_mv_ratio, seal_volume, stats_days, stats_boards |
+| 市场级 | stat_zt_count, stat_zbgc_count, stat_dtgc_count, **stat_break_rate（炸板率）**, partial, fetched_at, source |
+
+⚠️ **字段名是「封板资金」不是「封单金额 / 封成比 / 封单」**，按后者检索会漏命中（实测已验证）。
+
+⚠️ **两个工程陷阱（已防护，变更勿删）**
+
+1. **未来日期返回实时池**：`date=20260903/20270101` 实测均返回 52 条（= 当日实时池），
+   会被误读为未来交易日的历史数据 → 适配器自校验 `trade_date <= today`，越界抛 `InvalidParameterError`。
+2. **非交易日返回空 DataFrame 且无列**：`len=0、columns=[]`，此时取列抛 `KeyError`
+   （不在降级白名单内 → 既不降级也不报错）→ 先判 `empty`，五池皆空转 `DataNotFoundError`（可降级）。
+
+⚠️ **两个真实能力边界（如实标注，不对客户承诺做不到的事）**
+
+1. **历史窗口仅约 2–3 周**（T-16 有数据、T-21 起返回 0；炸板/跌停池超 30 交易日抛
+   `ValueError`「只能获取最近 30 个交易日的数据」）→ **不能用于长周期回测 / 情绪周期复盘**。
+2. **题材（概念）标签取不到**（`stock_board_concept_name_em()` 等实测连续 2 次 ConnectionError）
+   → 只有申万「所属行业」，题材龙头判断须由 web_search 非结构化涨停复盘补。
+
+**缓存与降级**：TTL **60s**（盘中实时）；`GLOBAL_CACHE_TYPES`（全市场截面，落 `all.parquet`）；
+降级链 local（缓存）→ westock/baostock（不支持，跳过）→ **akshare** → websearch（不支持结构化涨停池，空转）。
+取不到即按非必需项跳过，**不合成、不硬断**；「涨停复盘」由 agent/IR 层用 web_search 完成。
+
+字段清单、实测样本与复现命令见 [references/akshare_data.md](references/akshare_data.md) 第六章。
+
+
+### get_fund_etf_list / get_fund_etf_kline / get_fund_etf_nav / get_fund_open_nav — D3 ETF/基金域（REQ-2026-1014 v1.1）
+
+> 2026-10-14 实测落地：走 **akshare fund_\***（东财/天天基金）为主源；
+> `fund_etf_list` 另挂 **baostock `query_daily_history_k_ETF`** 降级源（签名 `(date='')`＝
+> 某日全市场 ETF 日 K 快照，introspect 实测）。零新依赖。
+
+| data_type | 数据面 | 主源 | symbol 维度 | 缓存 |
+|---|---|---|---|---|
+| `fund_etf_list` | 场内基金（ETF/LOF）列表+行情快照（名称/IOPV/折价率/份额/市值） | akshare `fund_etf_spot_em`；baostock ETF 快照降级（无名称列） | 无（GLOBAL all.parquet） | 1d |
+| `fund_etf_kline` | 场内基金日线 OHLCV（qfq/hfq/不复权） | akshare `fund_etf_hist_em` | 有（按 code 分文件） | 1d |
+| `fund_etf_nav` | 场内基金历史净值（单位/累计净值/日增长率/申赎状态） | akshare `fund_etf_fund_info_em` | 有（按 code 分文件） | 1d |
+| `fund_open_nav` | 场外开放基金净值/区间收益排名（近1周~成立来，T+1） | akshare `fund_open_fund_rank_em(symbol=全部)` | 无（GLOBAL all.parquet） | 1d |
+
+调用示例：
+```python
+adapter.get_fund_etf_kline(["510300.SH", "159915.SZ"], "2026-01-01", "2026-10-13", adjust="qfq")
+adapter.get_fund_etf_nav(["511280.SH"], "20261001", "20261013")
+adapter.get_fund_open_nav()                    # symbol="全部" 一次全量（2 万+只）
+adapter.get_fund_open_nav(fund_type="股票型")   # 分档：全部/股票型/混合型/债券型/指数型/QDII/LOF/FOF
+```
+
+⚠️ **能力边界与陷阱（已防护，变更勿删）**
+
+1. **代码段识别**：5/15 开头（沪市）与 159 开头（深市）为场内基金（复用 `_is_etf_code`
+   口径）；600xxx 等股票代码混入 symbols → 跳过并计入缺失清单，上游零调用。
+2. **部分返回不静默**：请求 N 只实得 M<N → `df.attrs['partial_return']` + WARNING
+   （engine 层按 code 列覆盖做 best_partial 判定）；全部网络失败 → `NetworkError`
+   （降级白名单）；全部空 → `DataNotFoundError`。
+3. **`fund_etf_fund_info_em` 上游按 20 行/页分页**：1 年净值 ≈ 12 页/只，面向**指定标的**
+   查询，勿当全市场日更面用；上游风控空壳 JSON（TotalCount=0）内部抛 ValueError，
+   适配器归一为 `DataNotFoundError`（可降级），不裸抛。
+4. **`fund_open_nav` 不含场内 ETF**（rank 表是场外开放基金）；场内净值走 `fund_etf_nav`。
+5. **baostock ETF 快照是「某日全市场截面」不是单标的时序**——逐日循环取区间不可行，
+   故只接 `fund_etf_list` 降级位，不接 `fund_etf_kline`。
+
+合规边界：**按需拉取、即取即用**，不做定时入库 / 历史沉淀 / 长期留存（同下文历史沉淀层
+冻结条款）。字段清单与活性验证记录见 [references/fund_data.md](references/fund_data.md)。
+
+
+### get_industry_constituent — D4 行业/概念成分股（REQ-2026-1014 v1.1）
+
+> 2026-10-14 实测落地：东财板块 4 接口（行业/概念 目录+成分）+ `stock_sector_spot`
+> （新浪板块行情，目录失败时兜底）。消费面：factor-engine 行业中性化的成分数据基础
+> （README 已声明能力的打通，非全新能力）。
+
+**调用**：`adapter.get_industry_constituent(board_type="industry"|"concept", board_names=None)`
+
+| 参数 | 行为 |
+|---|---|
+| `board_type="industry"`（默认） | 全量行业板块成分（约 86 板块 × 1 请求/板块）；标准管线默认取此面 |
+| `board_type="concept"` | **须显式 `board_names=[...]`**：全量 400+ 概念逐板块取数不可接受，前置拒绝（不发请求） |
+| `board_names=[...]` | 只取指定板块成分；跳过目录接口（目录行情列缺省 NA，成分行情列仍由 cons 接口自带） |
+
+输出：`record_kind="constituent"`（成分明细，code/stock_name 非空）与
+`record_kind="board_quote"`（兜底行情行，code 为空）同表，契约列
+`INDUSTRY_CONSTITUENT_CONTRACT_COLS`；成分具**时点性**，`asof_date` 落取数日。
+
+⚠️ **降级与部分成功语义（已防护，变更勿删）**
+
+1. 目录失败 → `stock_sector_spot(indicator="新浪行业"/"概念")` 兜底：仅板块行情行
+   （`board_quote`），**成分必缺**（`partial=True` 告警）；新浪口径与东财板块集不同源，不映射成分。
+2. 请求 M 板块实得 K<M → `partial=True`（逐行冗余）+ `attrs['partial_return']` 缺失清单
+   告警；缺失板块的行情列**置 NA 不填 0**（缺失≠零，涨停池先例）。
+3. 列名陷阱：`stock_sector_spot` 列名含**不稳定空格**（实测「平均 价格」「个 股-涨跌幅」，
+   同接口不同 indicator 空格位置不同）→ 适配器先 strip 列名再映射。
+
+**缓存与降级**：TTL 1d；`GLOBAL_CACHE_TYPES`（无 symbol 维度，落 all.parquet）；
+降级链 local → westock/baostock（不支持）→ **akshare** → websearch（不支持，空转）。
+
+合规边界：**按需拉取、即取即用**，不做定时入库 / 成分历史沉淀（东财概念板块调整频繁，
+历史成分须另立合规评估）。字段清单与活性验证记录见 [references/board_data.md](references/board_data.md)。
+
+
+### ⛔ 历史沉淀层：已冻结，**禁止建设**（Turing H1 §7.3 A1 / CEO 裁定）
+
+本接口只覆盖近约 3 个月，**更早历史无法补取**（源端保留窗口的客观限制，**不是待办**）。
+
+> 此前版本曾写「可外挂每日定时入库沉淀层」作为扩展点，**现明确撤销**。
+> 理由（Turing 原文）：沉淀会把尚未取得书面许可的「存储」行为**固化并规模化扩大**，
+> 把**可逆的技术行为变成不可逆的数据资产风险**。
+>
+> **在取得交易中心书面许可（或确认存在合规替代路径，如授权信息商）前，
+> 一律不得实现任何定时入库 / 历史沉淀 / 长期留存能力。**
+
+**本实例从未实现沉淀层**（无定时入库代码）；本节仅为防止后续被误读为可建项。
+
+字段清单、实测样本与复现命令见 [references/akshare_data.md](references/akshare_data.md)
+第七、八章；私有化部署前置依赖见
+[references/akshare-deployment-checklist.md](../../../references/akshare-deployment-checklist.md)。
+
 ## 使用示例
 
 ### Python API
@@ -230,11 +361,7 @@ from engine import run
 from scripts.context import Context
 
 # 创建 Context
-ctx = Context(
-    task_id="task_001",
-    user_intent="获取数据",
-    current_stage="IDLE"
-)
+ctx = Context(task_id="task_001", user_intent="获取数据", current_stage="IDLE")
 ctx.stock_pool = ["000001.SZ", "600000.SH"]
 ctx.start_date = "2021-01-01"
 ctx.end_date = "2024-01-01"
@@ -248,10 +375,11 @@ result = run(ctx)
 
 # 使用系统内置工具提供的外部数据（优先）
 import pandas as pd
+
 ctx.external_data = {
     "daily": pd.DataFrame(...),  # 系统内置工具已获取的日线数据
     "stock_list": pd.DataFrame(...),
-    "source": "mcp_tushare"
+    "source": "mcp_tushare",
 }
 result = run(ctx)
 ```
@@ -296,7 +424,7 @@ python engine.py -i "获取2021年的000001.SZ行情数据"
 |----------|-----------|------|
 | [references/westock_data.md](references/westock_data.md) | westock | weStock 数据命令参考（腾讯公网行情/财务/资金面/龙虎榜/股东等） |
 | [references/baostock_data.md](references/baostock_data.md) | baostock | 宝盛开源行情数据接口参考 |
-| [references/akshare_data.md](references/akshare_data.md) | akshare | AKShare 开源财经数据源参考（股票/债券/基金/期货/宏观等模块总览 + 高频示例） |
+| [references/akshare_data.md](references/akshare_data.md) | akshare | AKShare 开源财经数据源参考（股票/债券/基金/期货/宏观等模块总览 + 高频示例 + **第六章 涨停池 zt_pool 专题**） |
 | [references/xtquant_data.md](references/xtquant_data.md) | xtquant | 迅投 XtQuant XtData 行情模块（行情/财务/基础行情） |
 | [references/tdxquant_data.md](references/tdxquant_data.md) | tdxquant | 通达信 TdxQuant 量化数据接口（行情/专业数据/板块/订阅/日历/公式） |
 | [references/gm_data.md](references/gm_data.md) | gm | 掘金量化（GM）数据接口参考（行情/财务/枚举/变量/动态参数/标的池/基本函数/其他事件/错误码） |

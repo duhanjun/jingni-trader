@@ -13,23 +13,25 @@
 
 数据缺失容错：上游不可用时返回占位符，不阻塞报告生成。
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import numpy as np
 import pandas as pd
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from scripts.plotly_inline import fig_to_html
+
 logger = logging.getLogger("reports-engine.execution_charts_p1p2")
 
 
-def _load_latest_prices(data_path: Optional[str]) -> Dict[str, float]:
+def _load_latest_prices(data_path: str | None) -> Dict[str, float]:
     """从 DATA 产物加载最新收盘价。
 
     数据缺失容错：路径不存在时返回空 dict。
@@ -41,7 +43,7 @@ def _load_latest_prices(data_path: Optional[str]) -> Dict[str, float]:
         if "close" not in df.columns or "code" not in df.columns or "date" not in df.columns:
             return {}
         latest = df[df["date"] == df["date"].max()]
-        return dict(zip(latest["code"], latest["close"]))
+        return dict(zip(latest["code"], latest["close"], strict=False))
     except Exception as e:
         logger.warning(f"加载最新价失败: {e}")
         return {}
@@ -50,14 +52,13 @@ def _load_latest_prices(data_path: Optional[str]) -> Dict[str, float]:
 def build_holdings_table_html(
     account_snapshot: Dict[str, Any],
     target_weights: Dict[str, float],
-    data_path: Optional[str] = None,
-    trade_log: Optional[List[Dict[str, Any]]] = None,
+    data_path: str | None = None,
+    trade_log: List[Dict[str, Any]] | None = None,
 ) -> str:
     """F-P1-1: 持仓明细表。
 
     列：标的、目标权重 vs 实际权重、持仓数量/市值、浮动盈亏、当日成交、执行状态
     """
-    from scripts.renderers.svg_components import COLORS
 
     positions = account_snapshot.get("positions", {}) or {}
     nav = float(account_snapshot.get("nav", 0) or 0)
@@ -102,18 +103,18 @@ def build_holdings_table_html(
         pnl_cls = "positive" if floating_pnl >= 0 else "negative"
 
         rows += (
-            f'<tr>'
-            f'<td>{code}</td>'
-            f'<td>{target_w * 100:.2f}%</td>'
-            f'<td>{actual_weight * 100:.2f}%</td>'
+            f"<tr>"
+            f"<td>{code}</td>"
+            f"<td>{target_w * 100:.2f}%</td>"
+            f"<td>{actual_weight * 100:.2f}%</td>"
             f'<td class="{diff_cls}">{weight_diff * 100:+.2f}%</td>'
-            f'<td>{int(volume)}</td>'
-            f'<td>{market_value:,.2f}</td>'
+            f"<td>{int(volume)}</td>"
+            f"<td>{market_value:,.2f}</td>"
             f'<td class="{pnl_cls}">{floating_pnl:,.2f}</td>'
             f'<td class="{pnl_cls}">{floating_pnl_pct:+.2f}%</td>'
-            f'<td>买 {int(daily["buy"])} / 卖 {int(daily["sell"])}</td>'
-            f'<td>{status}</td>'
-            f'</tr>'
+            f"<td>买 {int(daily['buy'])} / 卖 {int(daily['sell'])}</td>"
+            f"<td>{status}</td>"
+            f"</tr>"
         )
 
     return f"""
@@ -141,8 +142,8 @@ def build_holdings_table_html(
 
 
 def build_nav_curve_chart(
-    ledger_path: Optional[str],
-    benchmark_path: Optional[str] = None,
+    ledger_path: str | None,
+    benchmark_path: str | None = None,
     chart_theme: str = "plotly_white",
 ) -> str:
     """F-P1-4: 净值曲线与回撤。
@@ -156,16 +157,18 @@ def build_nav_curve_chart(
     # 回放 ledger 重建净值序列
     records = []
     try:
-        with open(ledger_path, "r", encoding="utf-8") as f:
+        with open(ledger_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
                     rec = json.loads(line)
                     if "nav_after" in rec and "created_at" in rec:
-                        records.append({
-                            "timestamp": rec["created_at"],
-                            "nav": float(rec["nav_after"]),
-                        })
+                        records.append(
+                            {
+                                "timestamp": rec["created_at"],
+                                "nav": float(rec["nav_after"]),
+                            }
+                        )
     except Exception as e:
         logger.warning(f"回放 ledger 失败: {e}")
         return '<div class="chart-placeholder">ledger 回放失败</div>'
@@ -182,38 +185,46 @@ def build_nav_curve_chart(
     df["drawdown"] = (df["nav"] - df["peak"]) / df["peak"]
 
     fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True,
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
         vertical_spacing=0.12,
         row_heights=[0.65, 0.35],
         subplot_titles=("净值曲线", "回撤"),
     )
 
     fig.add_trace(
-        go.Scatter(x=df["timestamp"], y=df["nav"], mode="lines",
-                   line=dict(color="#3b82f6", width=2), name="净值"),
-        row=1, col=1,
+        go.Scatter(x=df["timestamp"], y=df["nav"], mode="lines", line=dict(color="#3b82f6", width=2), name="净值"),
+        row=1,
+        col=1,
     )
 
     fig.add_trace(
-        go.Bar(x=df["timestamp"], y=df["drawdown"] * 100,
-               marker_color=["#ef4444" if d < 0 else "#10b981" for d in df["drawdown"]],
-               name="回撤"),
-        row=2, col=1,
+        go.Bar(
+            x=df["timestamp"],
+            y=df["drawdown"] * 100,
+            marker_color=["#ef4444" if d < 0 else "#10b981" for d in df["drawdown"]],
+            name="回撤",
+        ),
+        row=2,
+        col=1,
     )
 
     fig.update_layout(
-        height=500, template=chart_theme, showlegend=False,
+        height=500,
+        template=chart_theme,
+        showlegend=False,
         xaxis_rangeslider_visible=False,
     )
     fig.update_yaxes(title_text="净值", row=1, col=1)
     fig.update_yaxes(title_text="回撤 (%)", row=2, col=1)
 
-    return fig.to_html(full_html=False, include_plotlyjs="cdn")
+    return fig_to_html(fig)
 
 
 def build_trade_review_html(
-    ledger_path: Optional[str],
-    trade_log: Optional[List[Dict[str, Any]]] = None,
+    ledger_path: str | None,
+    trade_log: List[Dict[str, Any]] | None = None,
 ) -> str:
     """F-P2-4: 当日成交分析。
 
@@ -225,7 +236,7 @@ def build_trade_review_html(
 
     records = []
     try:
-        with open(ledger_path, "r", encoding="utf-8") as f:
+        with open(ledger_path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if line:
@@ -257,19 +268,19 @@ def build_trade_review_html(
         slippage_rate = (slippage / order_value * 10000) if order_value > 0 else 0  # bps
 
         rows += (
-            f'<tr>'
-            f'<td>{trade_date}</td>'
-            f'<td>{created_at[:19] if isinstance(created_at, str) else "-"}</td>'
-            f'<td>{code}</td>'
+            f"<tr>"
+            f"<td>{trade_date}</td>"
+            f"<td>{created_at[:19] if isinstance(created_at, str) else '-'}</td>"
+            f"<td>{code}</td>"
             f'<td class="{side_cls}">{side_label}</td>'
-            f'<td>{shares}</td>'
-            f'<td>{price:.2f}</td>'
-            f'<td>{commission:.2f}</td>'
-            f'<td>{stamp_tax:.2f}</td>'
-            f'<td>{slippage:.2f}</td>'
-            f'<td>{slippage_rate:.1f}</td>'
-            f'<td>{total_cost:.2f}</td>'
-            f'</tr>'
+            f"<td>{shares}</td>"
+            f"<td>{price:.2f}</td>"
+            f"<td>{commission:.2f}</td>"
+            f"<td>{stamp_tax:.2f}</td>"
+            f"<td>{slippage:.2f}</td>"
+            f"<td>{slippage_rate:.1f}</td>"
+            f"<td>{total_cost:.2f}</td>"
+            f"</tr>"
         )
 
     return f"""
@@ -341,18 +352,18 @@ def build_order_panel_html(
         slip = slip_list.pop(0) if slip_list else 0
 
         rows += (
-            f'<tr>'
-            f'<td>{timestamp[:19] if isinstance(timestamp, str) else "-"}</td>'
-            f'<td>{order_id}</td>'
-            f'<td>{code}</td>'
+            f"<tr>"
+            f"<td>{timestamp[:19] if isinstance(timestamp, str) else '-'}</td>"
+            f"<td>{order_id}</td>"
+            f"<td>{code}</td>"
             f'<td class="{side_cls}">{side_label}</td>'
-            f'<td>{order_price:.2f}</td>'
-            f'<td>{volume}</td>'
-            f'<td>{price:.2f}</td>'
-            f'<td>{volume}</td>'
+            f"<td>{order_price:.2f}</td>"
+            f"<td>{volume}</td>"
+            f"<td>{price:.2f}</td>"
+            f"<td>{volume}</td>"
             f'<td class="{status_cls}">{status}</td>'
-            f'<td>{slip:.2f}</td>'
-            f'</tr>'
+            f"<td>{slip:.2f}</td>"
+            f"</tr>"
         )
 
     # 成交统计
@@ -363,10 +374,12 @@ def build_order_panel_html(
     fill_rate = (orders_executed / total_orders * 100) if total_orders > 0 else 0
 
     stats_cards = (
-        render_metric_card("总成交额", f"{total_turnover:,.2f}", color=COLORS["primary"]) +
-        render_metric_card("平均滑点", f"{avg_slippage:.2f}", color=COLORS["warning"]) +
-        render_metric_card("成交率", f"{fill_rate:.1f}%", color=COLORS["success"] if fill_rate >= 80 else COLORS["warning"]) +
-        render_metric_card("订单总数", f"{total_orders}", color=COLORS["text_muted"])
+        render_metric_card("总成交额", f"{total_turnover:,.2f}", color=COLORS["primary"])
+        + render_metric_card("平均滑点", f"{avg_slippage:.2f}", color=COLORS["warning"])
+        + render_metric_card(
+            "成交率", f"{fill_rate:.1f}%", color=COLORS["success"] if fill_rate >= 80 else COLORS["warning"]
+        )
+        + render_metric_card("订单总数", f"{total_orders}", color=COLORS["text_muted"])
     )
 
     return f"""

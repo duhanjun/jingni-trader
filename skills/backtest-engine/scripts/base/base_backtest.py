@@ -2,7 +2,8 @@
 回测引擎基类（轻量版）
 提供绩效计算等通用方法，供各适配器复用
 """
-from typing import Dict, Any, List
+
+from typing import Dict, Any
 import numpy as np
 import pandas as pd
 from datetime import datetime
@@ -95,10 +96,7 @@ class BaseBacktestMetrics:
 
     @staticmethod
     def calc_all_metrics(
-        equity_curve: pd.Series,
-        trades: pd.DataFrame,
-        risk_free: float = 0.03,
-        trading_days: int = 252
+        equity_curve: pd.Series, trades: pd.DataFrame, risk_free: float = 0.03, trading_days: int = 252
     ) -> Dict[str, Any]:
         """
         一次性计算所有常用绩效指标

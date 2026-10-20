@@ -1,7 +1,7 @@
 # gm_api_reference - 掘金量化（GM）Python SDK API 参考合集
 
 > **说明（来源与用途）**
-> 本文档由 `C:/Users/Lenovo/Desktop/gm技术文档/` 下的 12 份掘金量化（GM）技术文档合并而成，作为 `jingni-trader` 的 `data-engine` 子 skill 的参考手册（references）。
+> 本文档由 `C:/Users/<USER>/Desktop/gm技术文档/` 下的 12 份掘金量化（GM）技术文档合并而成，作为 `jingni-trader` 的 `data-engine` 子 skill 的参考手册（references）。
 > 合并仅做结构组织，**技术细节完整保留、未删减**。
 > 各章节保留原始官方文档锚点链接，便于溯源。原始文档来源：掘金量化支持中心 `https://www.myquant.cn/docs2/sdk/python/` 系列页面。
 >

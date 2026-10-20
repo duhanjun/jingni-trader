@@ -1,4 +1,5 @@
 """股东表格渲染器"""
+
 import logging
 from typing import Dict, Any
 
@@ -25,7 +26,7 @@ def render_holder_table(factor_values: Dict[str, Any], hint: str = "") -> str:
         if val is not None:
             try:
                 v = float(val)
-                if 'change' in name:
+                if "change" in name:
                     if v > 0:
                         formatted = f"增持 (+{int(v)})"
                         cls = "holder-increase"
@@ -35,7 +36,7 @@ def render_holder_table(factor_values: Dict[str, Any], hint: str = "") -> str:
                     else:
                         formatted = "不变"
                         cls = "holder-neutral"
-                elif 'concentration' in name:
+                elif "concentration" in name:
                     formatted = f"{v:.2f}%"
                 else:
                     formatted = str(val)
@@ -44,6 +45,6 @@ def render_holder_table(factor_values: Dict[str, Any], hint: str = "") -> str:
 
         rows.append(f'<tr><td>{label}</td><td class="{cls}">{formatted}</td></tr>')
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     table_html = f'<table class="holder-table"><thead><tr><th>指标</th><th>状态</th></tr></thead><tbody>{"".join(rows)}</tbody></table>'
-    return f'{hint_html}{table_html}'
+    return f"{hint_html}{table_html}"

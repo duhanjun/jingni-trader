@@ -10,13 +10,13 @@
 - 不依赖外部数据源 / 主调度器，仅聚焦 factor-engine optimizations 子模块协同
 - 需真实 polars 的测试打 @pytest.mark.requires_polars
 """
+
 from __future__ import annotations
 
 import importlib
 import importlib.util
 import os
 import sys
-from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -40,11 +40,7 @@ def fe_optimizations_env():
     为主调度器的 scripts 包，本 fixture 在测试期间切换为 factor-engine 的 scripts 包，
     使 optimizations 子模块可正常工作。
     """
-    saved = {
-        k: sys.modules.get(k)
-        for k in list(sys.modules.keys())
-        if k == "scripts" or k.startswith("scripts.")
-    }
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -52,9 +48,7 @@ def fe_optimizations_env():
     scripts_dir = os.path.join(FACTOR_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = importlib.util.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = importlib.util.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = importlib.util.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -127,17 +121,18 @@ def _run_pipeline(df, factor_names, backend):
     # 1. IC 分析：每个因子计算 1d forward IC
     # 构造 forward return（按 code 分组 shift）
     df_with_ret = df.sort_values(["code", "date"]).copy()
-    df_with_ret["fwd_1d"] = df_with_ret.groupby("code")["close"].transform(
-        lambda x: x.shift(-1) / x - 1.0
-    )
+    df_with_ret["fwd_1d"] = df_with_ret.groupby("code")["close"].transform(lambda x: x.shift(-1) / x - 1.0)
 
     ic_results = {}
     for f in factor_names:
         # 准备 Series 输入
         valid = df_with_ret[[f, "fwd_1d", "date"]].dropna()
         s_ic = ic_mod.ic_series_pearson(
-            valid[f], valid["fwd_1d"], valid["date"],
-            min_obs=10, backend=backend,
+            valid[f],
+            valid["fwd_1d"],
+            valid["date"],
+            min_obs=10,
+            backend=backend,
         )
         ic_results[f] = {
             "ic_mean": float(s_ic.mean()) if len(s_ic) > 0 else None,
@@ -147,8 +142,12 @@ def _run_pipeline(df, factor_names, backend):
 
     # 2. 中性化（同时控制行业 + 市值）
     neutralized = neu_mod.neutralize_factor(
-        df.copy(), factor_names, neutralize_mcap=True,
-        neutralize_industry=True, min_count=30, backend=backend,
+        df.copy(),
+        factor_names,
+        neutralize_mcap=True,
+        neutralize_industry=True,
+        min_count=30,
+        backend=backend,
     )
 
     # 3. 相关性分析（基于中性化后的因子）
@@ -170,8 +169,10 @@ def _run_pipeline(df, factor_names, backend):
         "corr_selected": corr_result["selected_factors"],
         "decay": [
             {
-                "lag": r.lag, "ic_mean": r.ic_mean,
-                "ic_std": r.ic_std, "n_obs": r.n_obs,
+                "lag": r.lag,
+                "ic_mean": r.ic_mean,
+                "ic_std": r.ic_std,
+                "n_obs": r.n_obs,
             }
             for r in decay_results
         ],
@@ -227,9 +228,7 @@ def test_e2e_pipeline_polars_vs_pandas_diff(fe_optimizations_env):
     for f in factor_names:
         ic_pd = res_pd["ic"][f]
         ic_pl = res_pl["ic"][f]
-        assert ic_pd["n_obs"] == ic_pl["n_obs"], (
-            f"因子 {f} IC n_obs 不一致: {ic_pd['n_obs']} vs {ic_pl['n_obs']}"
-        )
+        assert ic_pd["n_obs"] == ic_pl["n_obs"], f"因子 {f} IC n_obs 不一致: {ic_pd['n_obs']} vs {ic_pl['n_obs']}"
         assert abs(ic_pd["ic_mean"] - ic_pl["ic_mean"]) < 1e-10, (
             f"因子 {f} ic_mean 偏差过大: {ic_pd['ic_mean']} vs {ic_pl['ic_mean']}"
         )
@@ -254,9 +253,7 @@ def test_e2e_pipeline_polars_vs_pandas_diff(fe_optimizations_env):
         assert abs(r_pd["ic_mean"] - r_pl["ic_mean"]) < 1e-6, (
             f"lag={r_pd['lag']} ic_mean 偏差过大: {r_pd['ic_mean']} vs {r_pl['ic_mean']}"
         )
-        assert r_pd["n_obs"] == r_pl["n_obs"], (
-            f"lag={r_pd['lag']} n_obs 不一致: {r_pd['n_obs']} vs {r_pl['n_obs']}"
-        )
+        assert r_pd["n_obs"] == r_pl["n_obs"], f"lag={r_pd['lag']} n_obs 不一致: {r_pd['n_obs']} vs {r_pl['n_obs']}"
 
 
 @pytest.mark.skill_factor_engine

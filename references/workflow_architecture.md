@@ -65,6 +65,8 @@
 
 - **默认分析路径**（`strategy_required=False`）：用户未明确要求回测/策略/实盘等动作时，因子仅用于分析，直接 DATA → FACTOR → REPORT
 - **策略构建路径**（`strategy_required=True`）：用户明确要求"回测/策略/模型/组合/实盘/选股/风控/下单"等动作时，完整执行 7 阶段管线
+- **绩效复盘路径**（`report_intent=attribution` 或命中归因/复盘关键词，最高优先级）：DATA → FACTOR → PORTFOLIO → EXECUTION → REPORT，跳过 MODEL/BACKTEST（路由逻辑见 `MasterEngine._is_attribution_intent`）；亦可由定时任务 `daily_trading_review`（原 `refresh_attribution`）脚本入口触发
+  - **跳过契约（`NO_FILL_IN_WINDOW`）在此路径不可达**：PORTFOLIO 恒在管线中（EXECUTION 硬前置）→ EXECUTION 不降级 → 归因恒出报告。契约只保护降级/空转场景；测试要稳定触发它，用 `-c` 模式去掉 **PORTFOLIO**（保留 EXECUTION）走降级分支——去掉 **EXECUTION** 会硬失败（退出码 3）而非跳过。触发条件表与配方见 SKILL.md「跳过契约触发条件」小节
 
 ### 分支逻辑
 
@@ -224,34 +226,40 @@ Context (添加: artifacts[FACTOR], metadata[FACTOR])
 ...
 ```
 
-## 断点续跑机制
+## 重跑跳过机制（缓存指纹 + 新鲜度双闸）
 
-### 检测点
+> ⚠️ 本节于 2026-09-08 重写。原「断点续跑机制」描述的 `save_checkpoint` / 检查点恢复流程
+> **在代码中不存在**（全树 `.py` 精确搜 `checkpoint` 零命中，已由产品官与 CEO 双重复核）。
+> 本节改为描述**实际生效**的机制，避免后人照着一个不存在的设计去实现。
 
-每个阶段执行完成后自动保存检查点：
-
-```python
-# 检查点保存
-checkpoint = {
-    "task_id": ctx.task_id,
-    "current_stage": stage,
-    "completed_stages": completed_stages,
-    "artifacts": ctx.artifacts,
-    "metadata": ctx.metadata,
-    "errors": ctx.errors
-}
-save_checkpoint(checkpoint)
-```
-
-### 恢复流程
+重跑同一任务时，已完成的阶段不会重算。判定走**两道闸**，两者都通过才复用：
 
 ```
-启动 → 检查检查点是否存在 
+产物存在 且 非强制刷新？
     │
-    ├── 存在 → 加载检查点 → 从断点继续执行
+    ├── 否 → 正常执行该阶段
     │
-    └── 不存在 → 解析新任务 → 从头开始执行
+    └── 是 ──→ ① 指纹校验：产物指纹与当前输入是否匹配？
+                  │
+                  ├── 不匹配 → 告警并**重算**（不复用陈旧产物）
+                  │
+                  └── 匹配 ──→ ② 新鲜度校验：产物是否过期？
+                                  │
+                                  ├── 过期 → **阻断复用**，重算
+                                  │
+                                  └── 未过期 → 复用，记日志
+                                              「阶段 X 产物已存在，跳过」
 ```
+
+**关键语义**：
+- **指纹不匹配会重算**，不是"跳过"——防止拿旧输入的结果冒充新结果
+- **产物陈旧会阻断复用**，不是静默使用
+- 强制刷新环境变量可整体关闭复用
+
+**与"断点续跑"的区别**（易混淆，特此说明）：
+- 本机制是**阶段级缓存复用**：重跑同一任务时，已完成阶段跳过
+- 断点续跑是**进程崩溃后的会话恢复**：需持久化检查点并从中断处继续
+- **后者未实现**。若客户问及"断网/关掉后能否接着跑"，答案是**不能**，需重跑（重跑会跳过已完成阶段，因此成本可控）
 
 ## 扩展性设计
 

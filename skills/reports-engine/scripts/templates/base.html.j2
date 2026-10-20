@@ -2,35 +2,36 @@
    base.html.j2 — 统一报告骨架模板（阶段一）
 
    职责：
-   - 定义所有报告共用的 HTML 页面骨架（<!DOCTYPE html> / <head> / <body>）
-   - 提供公共组件宏：导航栏 nav_bar / 正文标题 page_header / 指标卡 metric_card /
+   - 定义报告共用的 HTML 页面骨架（<!DOCTYPE html> / <head> / <body>）
+   - 提供公共组件宏：正文标题 page_header / 指标卡 metric_card /
      section 区块 section_block / 免责声明+版权 footer_block
    - 各报告通过 {% extends "base.html.j2" %} 继承，只覆盖：
        {% block title %}        —— 页面 <title>
-       {% block head_css %}     —— 追加专属 CSS（可选，回测报告为空）
+       {% block head_css %}     —— 追加专属 CSS
+       {% block nav %}          —— 导航栏（由调用方注入 nav_html）
        {% block content %}      —— 正文内容
-     nav / footer 默认由 base 提供，也可通过 {% block nav %} / {% block footer %} 覆盖
+     footer 默认由 base 提供，也可通过 {% block footer %} 覆盖
+
+   导航栏说明（2026-08-28 收敛）：
+   导航栏曾有两套实现——本文件的 nav_bar 宏（仅回测用）与
+   common_components.build_nav_bar_html()（其余 6 份用）。为消除双实现漂移风险，
+   已统一为后者：nav_bar 宏已删除，各报告一律注入 nav_html。
 
    渲染所需 context（由 Python 端注入）：
-       base_css    —— 统一样式（common_components.build_page_css()，可为空字符串）
-       logo_svg    —— 惊泥 Logo SVG 内嵌内容
-       nav_title   —— 导航栏右侧显示的报告标题（可选）
-       disclaimer  —— 报告定制的免责声明正文
+       base_css      —— 统一样式（common_components.build_page_css()，可为空字符串）
+       nav_html      —— 导航栏 HTML（common_components.build_nav_bar_html()）
+       disclaimer    —— 报告定制的免责声明正文
+       generated_at  —— 报告生成时间（可选，缺省由 footer 宏回退为 "—"）
+       data_as_of    —— 数据截至日（可选，缺省显示 "—"）
+
+   页脚口径（2026-08-31 调整，Damon 拍板）：
+   页脚只保留免责声明与版权行，**「生成信息」块（生成时间 / 数据截至）已移除**；
+   亦**不再标注责任主体署名**（原「责任主体：风控官魏预警」已于 2026-08-30 全量移除）。
+   generated_at / data_as_of 参数保留仅为兼容既有调用方，宏内不再消费。
    ============================================================================
 #}
 
 {# ── 公共组件宏 ──────────────────────────────────────────────── #}
-
-{# 顶部导航栏 #}
-{% macro nav_bar(report_title="") %}
-<nav class="jm-nav-bar">
-    <a class="jm-nav-brand" href="https://github.com/duhanjun/jingni-trader" target="_blank" rel="noopener" title="GitHub 仓库">
-        <span class="brand-logo">{{ logo_svg | safe }}</span>
-        <span>JingniTrader</span>
-    </a>
-    {% if report_title %}<div class="jm-nav-meta">{{ report_title }}</div>{% endif %}
-</nav>
-{% endmacro %}
 
 {# 正文标题 header（统一高度/样式） #}
 {% macro page_header(title, subtitle="") %}
@@ -57,7 +58,7 @@
 {% endmacro %}
 
 {# 底部免责声明 + 版权 #}
-{% macro footer_block(disclaimer) %}
+{% macro footer_block(disclaimer, generated_at="", data_as_of="") %}
 <div class="jm-disclaimer">
     <div class="jm-disclaimer-title">⚠️ 免责声明</div>
     {{ disclaimer }}
@@ -82,8 +83,9 @@
     </style>
 </head>
 <body>
-    {% block nav %}{{ nav_bar(report_title=nav_title) }}{% endblock %}
+    {# nav 由调用方注入 nav_html（统一走 common_components.build_nav_bar_html()） #}
+    {% block nav %}{% endblock %}
     {% block content %}{% endblock %}
-    {% block footer %}{{ footer_block(disclaimer) }}{% endblock %}
+    {% block footer %}{{ footer_block(disclaimer, generated_at=generated_at, data_as_of=data_as_of) }}{% endblock %}
 </body>
 </html>

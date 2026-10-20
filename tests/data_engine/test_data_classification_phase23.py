@@ -45,7 +45,8 @@ def _load_dt():
 def _load_adapter():
     _reset_scripts()
     pkg = ilu.spec_from_file_location(
-        "scripts", os.path.join(SCRIPTS_DIR, "__init__.py"),
+        "scripts",
+        os.path.join(SCRIPTS_DIR, "__init__.py"),
         submodule_search_locations=[SCRIPTS_DIR],
     )
     pkm = ilu.module_from_spec(pkg)
@@ -64,9 +65,17 @@ def test_leaf_items_metadata_backfilled():
     dt = _load_dt().DATA_TYPES
     # Phase 2 已实测落地的 11 个叶子项，description 不应仍是"桩/待补"措辞
     for key in [
-        "basic_stock_list", "basic_stock_info", "basic_trade_calendar", "basic_adjust_factor",
-        "market_kline", "market_realtime", "financial_report",
-        "ref_dividend", "ref_suspend_resume", "ref_locked_shares", "ref_forecast",
+        "basic_stock_list",
+        "basic_stock_info",
+        "basic_trade_calendar",
+        "basic_adjust_factor",
+        "market_kline",
+        "market_realtime",
+        "financial_report",
+        "ref_dividend",
+        "ref_suspend_resume",
+        "ref_locked_shares",
+        "ref_forecast",
     ]:
         assert key in dt, f"缺失叶子项: {key}"
         # description 须指向真实 westock 子命令（证明已落地，非桩）
@@ -76,9 +85,17 @@ def test_leaf_items_metadata_backfilled():
 def test_supported_data_types_includes_new_keys():
     am = _load_adapter()
     new_keys = {
-        "basic_stock_list", "basic_stock_info", "basic_trade_calendar", "basic_adjust_factor",
-        "market_kline", "market_realtime", "financial_report",
-        "ref_dividend", "ref_suspend_resume", "ref_locked_shares", "ref_forecast",
+        "basic_stock_list",
+        "basic_stock_info",
+        "basic_trade_calendar",
+        "basic_adjust_factor",
+        "market_kline",
+        "market_realtime",
+        "financial_report",
+        "ref_dividend",
+        "ref_suspend_resume",
+        "ref_locked_shares",
+        "ref_forecast",
     }
     assert new_keys <= am.WestockAdapter.SUPPORTED_DATA_TYPES, "SUPPORTED_DATA_TYPES 缺新键"
 
@@ -86,9 +103,16 @@ def test_supported_data_types_includes_new_keys():
 def test_new_methods_present():
     am = _load_adapter()
     for m in [
-        "get_stock_list", "get_stock_info", "get_trade_calendar", "get_adj_factor",
-        "get_dividend", "get_suspend_resume", "get_locked_shares", "get_forecast",
-        "get_index_constituent", "get_financial_report",
+        "get_stock_list",
+        "get_stock_info",
+        "get_trade_calendar",
+        "get_adj_factor",
+        "get_dividend",
+        "get_suspend_resume",
+        "get_locked_shares",
+        "get_forecast",
+        "get_index_constituent",
+        "get_financial_report",
     ]:
         assert hasattr(am.WestockAdapter, m), f"缺失方法: {m}"
 
@@ -111,6 +135,7 @@ def test_fetch_routes_new_keys():
 
 def _have_npx() -> bool:
     import shutil
+
     return shutil.which("npx") is not None
 
 

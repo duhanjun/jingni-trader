@@ -4,6 +4,7 @@
 - _is_etf_code 判断：沪/深 ETF 与 A 股股票的区分
 - get_daily 中 ETF 走 fund_etf_hist_em 分支、股票走 stock_zh_a_hist 分支
 """
+
 import os
 import sys
 import importlib.util as ilu
@@ -23,7 +24,9 @@ def _load_akshare_adapter():
 
     init_py = os.path.join(SCRIPTS_DIR, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py, submodule_search_locations=[SCRIPTS_DIR],
+        "scripts",
+        init_py,
+        submodule_search_locations=[SCRIPTS_DIR],
     )
     pkg = ilu.module_from_spec(spec)
     sys.modules["scripts"] = pkg
@@ -46,14 +49,14 @@ def akshare_mod():
 class TestIsEtfCode:
     def test_etf_sh(self, akshare_mod):
         adapter = akshare_mod.AkshareAdapter()
-        assert adapter._is_etf_code("510300") is True   # 沪深300ETF
-        assert adapter._is_etf_code("512880") is True   # 证券ETF
-        assert adapter._is_etf_code("588000") is True   # 科创50ETF
+        assert adapter._is_etf_code("510300") is True  # 沪深300ETF
+        assert adapter._is_etf_code("512880") is True  # 证券ETF
+        assert adapter._is_etf_code("588000") is True  # 科创50ETF
 
     def test_etf_sz(self, akshare_mod):
         adapter = akshare_mod.AkshareAdapter()
-        assert adapter._is_etf_code("159915") is True   # 创业板ETF
-        assert adapter._is_etf_code("159901") is True   # 深100ETF
+        assert adapter._is_etf_code("159915") is True  # 创业板ETF
+        assert adapter._is_etf_code("159901") is True  # 深100ETF
 
     def test_stock_not_etf(self, akshare_mod):
         adapter = akshare_mod.AkshareAdapter()
@@ -64,7 +67,7 @@ class TestIsEtfCode:
 
     def test_short_code(self, akshare_mod):
         adapter = akshare_mod.AkshareAdapter()
-        assert adapter._is_etf_code("510") is False     # 位数不足
+        assert adapter._is_etf_code("510") is False  # 位数不足
         assert adapter._is_etf_code("") is False
 
 
@@ -78,12 +81,21 @@ class TestGetDailyEtfBranch:
 
         def fake_fund_etf_hist_em(**kwargs):
             called["fund"] = True
-            return pd.DataFrame({
-                "日期": ["2025-01-02"], "开盘": [4.0], "收盘": [3.9],
-                "最高": [4.0], "最低": [3.8], "成交量": [21729803],
-                "成交额": [8.5e9], "振幅": [3.5], "涨跌幅": [-2.0],
-                "涨跌额": [-0.08], "换手率": [8.0],
-            })
+            return pd.DataFrame(
+                {
+                    "日期": ["2025-01-02"],
+                    "开盘": [4.0],
+                    "收盘": [3.9],
+                    "最高": [4.0],
+                    "最低": [3.8],
+                    "成交量": [21729803],
+                    "成交额": [8.5e9],
+                    "振幅": [3.5],
+                    "涨跌幅": [-2.0],
+                    "涨跌额": [-0.08],
+                    "换手率": [8.0],
+                }
+            )
 
         def fake_stock_zh_a_hist(**kwargs):
             called["stock"] = True
@@ -108,12 +120,21 @@ class TestGetDailyEtfBranch:
 
         def fake_stock_zh_a_hist(**kwargs):
             called["stock"] = True
-            return pd.DataFrame({
-                "日期": ["2025-01-02"], "开盘": [10.0], "收盘": [10.1],
-                "最高": [10.2], "最低": [9.9], "成交量": [1000000],
-                "成交额": [1e7], "振幅": [3.0], "涨跌幅": [1.0],
-                "涨跌额": [0.1], "换手率": [0.5],
-            })
+            return pd.DataFrame(
+                {
+                    "日期": ["2025-01-02"],
+                    "开盘": [10.0],
+                    "收盘": [10.1],
+                    "最高": [10.2],
+                    "最低": [9.9],
+                    "成交量": [1000000],
+                    "成交额": [1e7],
+                    "振幅": [3.0],
+                    "涨跌幅": [1.0],
+                    "涨跌额": [0.1],
+                    "换手率": [0.5],
+                }
+            )
 
         def fake_fund_etf_hist_em(**kwargs):
             called["fund"] = True

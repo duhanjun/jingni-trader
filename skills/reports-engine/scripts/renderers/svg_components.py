@@ -15,19 +15,20 @@
 - 告警色三级：od(红/超限) / wr(橙/警告) / ok(绿/正常)
 - 不引用外部 CSS class，样式全部内联
 """
+
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Dict
 
 # 统一设计变量（与 PRD 6.5 节一致）
 COLORS = {
-    "up": "#e02b2b",          # 红涨
-    "down": "#12a05c",        # 绿跌
-    "danger": "#ef4444",      # od 超限
-    "warning": "#f59e0b",     # wr 警告
-    "success": "#10b981",     # ok 正常
-    "muted": "#9ca3af",       # 灰色（未启用）
+    "up": "#e02b2b",  # 红涨
+    "down": "#12a05c",  # 绿跌
+    "danger": "#ef4444",  # od 超限
+    "warning": "#f59e0b",  # wr 警告
+    "success": "#10b981",  # ok 正常
+    "muted": "#9ca3af",  # 灰色（未启用）
     "primary": "#3b82f6",
     "text": "#1f2937",
     "text_muted": "#6b7280",
@@ -40,18 +41,12 @@ def _escape(text: str) -> str:
     """转义 SVG 文本中的特殊字符。"""
     if text is None:
         return ""
-    return (
-        str(text)
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-    )
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
 def render_weight_deviation_bar(
     weights: Dict[str, float],
-    benchmark: Optional[Dict[str, float]] = None,
+    benchmark: Dict[str, float] | None = None,
     max_items: int = 20,
     width: int = 720,
 ) -> str:
@@ -80,10 +75,7 @@ def render_weight_deviation_bar(
         bench_weight = 1.0 / n if n > 0 else 0.0
         deviations = [(code, w, w - bench_weight) for code, w in items]
     else:
-        deviations = [
-            (code, w, w - benchmark.get(code, 0.0))
-            for code, w in items
-        ]
+        deviations = [(code, w, w - benchmark.get(code, 0.0)) for code, w in items]
 
     # 按绝对偏差降序，取前 max_items
     deviations.sort(key=lambda x: abs(x[2]), reverse=True)
@@ -108,17 +100,14 @@ def render_weight_deviation_bar(
         bar_len = int((abs(dev) / max_abs_dev) * bar_max_width)
 
         # 条形起点：超配从中心向右，低配从中心向左
-        if is_over:
-            bar_x = center_x
-        else:
-            bar_x = center_x - bar_len
+        bar_x = center_x if is_over else center_x - bar_len
 
         weight_pct = f"{weight * 100:.2f}%"
         dev_pct = f"{dev * 100:+.2f}%"
         dev_sign = "+" if is_over else ""
 
         rows_svg.append(
-            f'<g>'
+            f"<g>"
             f'<text x="{label_width - 8}" y="{y + 14}" text-anchor="end" '
             f'font-size="11" fill="{COLORS["text"]}">{_escape(code)}</text>'
             f'<rect x="{bar_x}" y="{y}" width="{bar_len}" height="18" '
@@ -127,7 +116,7 @@ def render_weight_deviation_bar(
             f'font-size="10" fill="{COLORS["text_muted"]}">{weight_pct}</text>'
             f'<text x="{width - value_width + 8}" y="{y + 14}" '
             f'font-size="11" fill="{color}">{dev_sign}{dev_pct}</text>'
-            f'</g>'
+            f"</g>"
         )
 
     # 中线
@@ -140,7 +129,7 @@ def render_weight_deviation_bar(
     # 标题与图例
     legend = (
         f'<text x="10" y="14" font-size="11" fill="{COLORS["text_muted"]}">'
-        f'标的</text>'
+        f"标的</text>"
         f'<text x="{width - value_width + 8}" y="14" font-size="11" '
         f'fill="{COLORS["text_muted"]}">偏差</text>'
         f'<rect x="{center_x + 5}" y="{height - 16}" width="10" height="8" '
@@ -156,7 +145,7 @@ def render_weight_deviation_bar(
     return (
         f'<svg viewBox="0 0 {width} {height}" width="100%" '
         f'style="max-width:{width}px;font-family:sans-serif">'
-        f'{legend}{center_line}{"".join(rows_svg)}</svg>'
+        f"{legend}{center_line}{''.join(rows_svg)}</svg>"
     )
 
 
@@ -166,7 +155,7 @@ def render_ring_chart(
     label: str = "",
     sublabel: str = "",
     size: int = 120,
-    color_override: Optional[str] = None,
+    color_override: str | None = None,
 ) -> str:
     """渲染环形图（比例/阈值监控）。
 
@@ -223,19 +212,19 @@ def render_ring_chart(
         center_text += (
             f'<text x="{cx}" y="{cy - 4}" text-anchor="middle" '
             f'font-size="18" font-weight="700" fill="{COLORS["text"]}">'
-            f'{_escape(label)}</text>'
+            f"{_escape(label)}</text>"
         )
     if sublabel:
         center_text += (
             f'<text x="{cx}" y="{cy + 14}" text-anchor="middle" '
             f'font-size="10" fill="{COLORS["text_muted"]}">'
-            f'{_escape(sublabel)}</text>'
+            f"{_escape(sublabel)}</text>"
         )
 
     return (
         f'<svg viewBox="0 0 {size} {size}" width="{size}" height="{size}" '
         f'style="font-family:sans-serif">'
-        f'{bg_ring}{progress_ring}{center_text}</svg>'
+        f"{bg_ring}{progress_ring}{center_text}</svg>"
     )
 
 
@@ -271,13 +260,13 @@ def render_status_indicator(
     style = ""
     if pulse:
         style = (
-            '<style>'
-            '.status-dot-pulse{animation:statusPulse 1.5s ease-in-out infinite;}'
-            '@keyframes statusPulse{'
-            '0%{opacity:1;transform:scale(1)}'
-            '50%{opacity:0.5;transform:scale(1.3)}'
-            '100%{opacity:1;transform:scale(1)}}'
-            '</style>'
+            "<style>"
+            ".status-dot-pulse{animation:statusPulse 1.5s ease-in-out infinite;}"
+            "@keyframes statusPulse{"
+            "0%{opacity:1;transform:scale(1)}"
+            "50%{opacity:0.5;transform:scale(1.3)}"
+            "100%{opacity:1;transform:scale(1)}}"
+            "</style>"
         )
         dot_class = "status-dot-pulse"
     else:
@@ -294,7 +283,7 @@ def render_status_indicator(
         return (
             f'<span style="display:inline-flex;align-items:center;gap:6px;'
             f'font-family:sans-serif;font-size:13px;color:{COLORS["text"]}">'
-            f'{dot_svg}<span>{_escape(label)}</span></span>{style}'
+            f"{dot_svg}<span>{_escape(label)}</span></span>{style}"
         )
     return dot_svg + style
 
@@ -304,7 +293,7 @@ def render_progress_bar(
     total: float = 1.0,
     label: str = "",
     width: int = 240,
-    color_override: Optional[str] = None,
+    color_override: str | None = None,
     show_text: bool = True,
 ) -> str:
     """渲染水平进度条（仓位水平/成交率）。
@@ -339,10 +328,7 @@ def render_progress_bar(
 
     label_svg = ""
     if label:
-        label_svg = (
-            f'<text x="0" y="12" font-size="12" fill="{COLORS["text"]}">'
-            f'{_escape(label)}</text>'
-        )
+        label_svg = f'<text x="0" y="12" font-size="12" fill="{COLORS["text"]}">{_escape(label)}</text>'
 
     text_svg = ""
     if show_text:
@@ -355,13 +341,13 @@ def render_progress_bar(
     return (
         f'<svg viewBox="0 0 {width} {bar_height + 4}" width="{width}" '
         f'height="{bar_height + 4}" style="font-family:sans-serif">'
-        f'{label_svg}'
+        f"{label_svg}"
         f'<rect x="{bar_x}" y="0" width="{bar_width}" height="{bar_height}" '
         f'fill="{COLORS["border"]}" rx="3"/>'
         f'<rect x="{bar_x}" y="0" width="{fill_width}" height="{bar_height}" '
         f'fill="{color}" rx="3"/>'
-        f'{text_svg}'
-        f'</svg>'
+        f"{text_svg}"
+        f"</svg>"
     )
 
 
@@ -369,7 +355,7 @@ def render_metric_card(
     title: str,
     value: str,
     subvalue: str = "",
-    color: Optional[str] = None,
+    color: str | None = None,
     icon: str = "",
 ) -> str:
     """渲染单个指标卡片（用于四宫格仪表盘）。
@@ -389,10 +375,7 @@ def render_metric_card(
     value_color = color if color else COLORS["primary"]
     sub_html = ""
     if subvalue:
-        sub_html = (
-            f'<div style="font-size:12px;color:{COLORS["text_muted"]};'
-            f'margin-top:4px">{_escape(subvalue)}</div>'
-        )
+        sub_html = f'<div style="font-size:12px;color:{COLORS["text_muted"]};margin-top:4px">{_escape(subvalue)}</div>'
 
     return (
         f'<div style="background:{COLORS["bg"]};padding:20px;border-radius:10px;'
@@ -401,8 +384,8 @@ def render_metric_card(
         f'margin-bottom:8px">{_escape(title)}</div>'
         f'<div style="font-size:24px;font-weight:700;color:{value_color};'
         f'font-family:sans-serif">{_escape(value)}</div>'
-        f'{sub_html}'
-        f'</div>'
+        f"{sub_html}"
+        f"</div>"
     )
 
 
@@ -437,24 +420,18 @@ def render_alert_item(
 
     detail_html = ""
     if detail:
-        detail_html = (
-            f'<div style="font-size:12px;color:{COLORS["text_muted"]};'
-            f'margin-top:4px">{_escape(detail)}</div>'
-        )
+        detail_html = f'<div style="font-size:12px;color:{COLORS["text_muted"]};margin-top:4px">{_escape(detail)}</div>'
 
     suggestion_html = ""
     if suggestion:
-        suggestion_html = (
-            f'<div style="font-size:12px;color:{color};margin-top:4px">'
-            f'建议: {_escape(suggestion)}</div>'
-        )
+        suggestion_html = f'<div style="font-size:12px;color:{color};margin-top:4px">建议: {_escape(suggestion)}</div>'
 
     return (
         f'<div style="background:{bg_color};border-left:3px solid {color};'
-        f'padding:12px 16px;border-radius:6px;margin-bottom:8px;'
+        f"padding:12px 16px;border-radius:6px;margin-bottom:8px;"
         f'font-family:sans-serif">'
         f'<div style="font-size:14px;font-weight:600;color:{COLORS["text"]}">'
-        f'{_escape(title)}</div>'
-        f'{detail_html}{suggestion_html}'
-        f'</div>'
+        f"{_escape(title)}</div>"
+        f"{detail_html}{suggestion_html}"
+        f"</div>"
     )

@@ -19,6 +19,21 @@ class BaseDataProvider(ABC):
     # 可选值：daily, financial, capital_flow, dragon_tiger, shareholder
     SUPPORTED_DATA_TYPES: Set[str] = {"daily", "financial"}
 
+    # 子类覆盖此标志，声明该适配器能否提供**全市场股票列表**（get_stock_list）。
+    #
+    # 背景（OPEN-2026-0830-01 / F5）：websearch 源**不具备**该能力，其
+    # get_stock_list 直接抛 DataSourceError。而上层原按「data_sources 链首源」
+    # 取 provider，全市场选股（用户未显式给股票池）时必然撞上该异常
+    # → DATA 阶段失败 → 整条管线停止。
+    #
+    # 显式声明能力后，上层可在链内**按能力挑源**，不再依赖「撞到异常后
+    # 恰好命中降级规则表」这种脆弱路径（规则表按异常类型名匹配，
+    # 异常类型一改即失效）。
+    #
+    # 默认 True：既有 11 个后端中 10 个确实实现了 get_stock_list，
+    # 逐个去加 True 会漏，故按「默认具备、例外声明」定。
+    SUPPORTS_STOCK_LIST: bool = True
+
     def supports(self, data_type: str) -> bool:
         """查询该适配器是否支持某数据类型"""
         return data_type in self.SUPPORTED_DATA_TYPES

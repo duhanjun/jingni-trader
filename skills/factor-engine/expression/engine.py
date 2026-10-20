@@ -3,9 +3,11 @@
 借鉴: quant-stream FactorExpressionEngine
 在 per-code 分组下批量计算因子表达式
 """
+
+from __future__ import annotations
+
 import logging
 import pandas as pd
-from typing import Optional
 
 from .operators import OperatorRegistry
 from .parser import FactorExpressionParser
@@ -48,7 +50,7 @@ class FactorExpressionEngine:
         expression: str,
         code_col: str = "code",
         date_col: str = "date",
-        name: Optional[str] = None,
+        name: str | None = None,
     ) -> pd.DataFrame:
         if name is None:
             cleaned = expression
@@ -61,7 +63,7 @@ class FactorExpressionEngine:
 
         data = data.sort_values([code_col, date_col]).copy()
         results = []
-        for code, group in data.groupby(code_col):
+        for _code, group in data.groupby(code_col):
             group = group.copy()
             group[name] = self.parser.parse_and_compute(expression, group, date_col, code_col)
             results.append(group[[code_col, date_col, name]])
@@ -71,7 +73,7 @@ class FactorExpressionEngine:
     def compute_preset(
         self,
         data: pd.DataFrame,
-        preset_names: Optional[list] = None,
+        preset_names: list | None = None,
     ) -> pd.DataFrame:
         """批量计算预设因子表达式"""
         if preset_names is None:

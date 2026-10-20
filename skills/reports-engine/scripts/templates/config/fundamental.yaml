@@ -36,9 +36,9 @@ factor_groups:
 
   - id: valuation
     title: 估值分析
-    factors: [pe_ttm, pb, ps_ttm, dv_ratio, pe_percentile, pb_percentile]
+    factors: [pe_ttm, pb, ps_ttm, dv_ratio]
     render_as: percentile_chart
-    analysis_hint: PE/PB历史分位与估值合理性
+    analysis_hint: 当前 PE/PB/PS/股息率估值水平（历史分位需行情历史序列，由 data-engine 估值分位分析另行提供）
 
   - id: financial_health
     title: 财务健康度

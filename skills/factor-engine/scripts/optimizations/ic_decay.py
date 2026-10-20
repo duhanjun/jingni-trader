@@ -40,6 +40,9 @@ T2-7: 新增 polars 后端
 避免 Python 逐 lag 逐截面循环，实测 5-15× 提速。双后端 IC 输出
 最大绝对偏差 < 1e-10。
 """
+
+from __future__ import annotations
+
 from __future__ import annotations
 
 import logging
@@ -48,7 +51,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from dataclasses import dataclass, asdict
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List
 
 logger = logging.getLogger("ic_decay")
 
@@ -56,20 +59,21 @@ logger = logging.getLogger("ic_decay")
 @dataclass
 class ICLagResult:
     """单个 lag 的 IC 统计"""
+
     lag: int
     ic_mean: float
     ic_std: float
-    ic_ir: float            # ic_mean / ic_std
-    ic_t_stat: float        # t = mean / (std / sqrt(n))
-    ic_p_value: float       # 双侧 t 检验
-    ic_pos_ratio: float     # IC > 0 的比例
-    n_obs: int              # 有效截面数
+    ic_ir: float  # ic_mean / ic_std
+    ic_t_stat: float  # t = mean / (std / sqrt(n))
+    ic_p_value: float  # 双侧 t 检验
+    ic_pos_ratio: float  # IC > 0 的比例
+    n_obs: int  # 有效截面数
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def _resolve_backend(backend: Optional[str]) -> str:
+def _resolve_backend(backend: str | None) -> str:
     """统一后端选择逻辑（避免循环导入 optimizations 包）。
 
     优先级：显式参数 > 环境变量 QUANT_FACTOR_BACKEND > pandas。
@@ -80,6 +84,7 @@ def _resolve_backend(backend: Optional[str]) -> str:
     if backend == "auto":
         try:
             import polars  # noqa: F401
+
             return "polars"
         except ImportError:
             return "pandas"
@@ -87,6 +92,7 @@ def _resolve_backend(backend: Optional[str]) -> str:
     if backend == "polars":
         try:
             import polars  # noqa: F401
+
             return "polars"
         except ImportError:
             logger.warning("polars 未安装，自动回退 pandas 后端")
@@ -122,21 +128,19 @@ class ICDecayAnalyzer:
 
     def _forward_returns(self, data: pd.DataFrame, lag: int) -> pd.DataFrame:
         """计算 lag 期 forward return:
-            ret_{t->t+lag} = close.shift(-lag) / close - 1
+        ret_{t->t+lag} = close.shift(-lag) / close - 1
         """
         out = data[["code", "date", "close"]].copy()
         out["date"] = pd.to_datetime(out["date"])
         out = out.sort_values(["code", "date"])
-        out[f"fwd_{lag}"] = out.groupby("code")["close"].transform(
-            lambda x: x.shift(-lag) / x - 1.0
-        )
+        out[f"fwd_{lag}"] = out.groupby("code")["close"].transform(lambda x: x.shift(-lag) / x - 1.0)
         return out[["code", "date", f"fwd_{lag}"]]
 
     def _cross_section_ic(
         self,
         factor: pd.Series,
         fwd_ret: pd.Series,
-    ) -> Optional[float]:
+    ) -> float | None:
         """横截面 Spearman IC"""
         df = pd.concat([factor, fwd_ret], axis=1).dropna()
         if len(df) < self.min_cross_size:
@@ -150,7 +154,7 @@ class ICDecayAnalyzer:
         self,
         data: pd.DataFrame,
         factor_col: str,
-        backend: Optional[str] = None,
+        backend: str | None = None,
     ) -> List[ICLagResult]:
         """
         扫描 [min_lag, max_lag] 区间内每个 lag 的 IC 统计量
@@ -198,9 +202,7 @@ class ICDecayAnalyzer:
             # 逐日计算横截面 IC
             ic_series: List[float] = []
             for _, grp in merged.groupby("date"):
-                ic = self._cross_section_ic(
-                    grp[factor_col], grp[f"fwd_{lag}"]
-                )
+                ic = self._cross_section_ic(grp[factor_col], grp[f"fwd_{lag}"])
                 if ic is not None:
                     ic_series.append(ic)
 
@@ -213,9 +215,7 @@ class ICDecayAnalyzer:
             mean = float(arr.mean())
             std = float(arr.std(ddof=1)) if n > 1 else 0.0
             ir = mean / std if std > 0 else 0.0
-            t_stat = (
-                mean / (std / np.sqrt(n)) if std > 0 and n > 1 else 0.0
-            )
+            t_stat = mean / (std / np.sqrt(n)) if std > 0 and n > 1 else 0.0
             p_val = float(2 * (1 - stats.t.cdf(abs(t_stat), df=n - 1))) if n > 1 else 1.0
             pos_ratio = float((arr > 0).mean())
 
@@ -254,20 +254,14 @@ class ICDecayAnalyzer:
         import polars as pl
 
         # 转 polars 并按 code/date 排序（窗口函数要求有序）
-        pdf = (
-            pl.from_pandas(df, include_index=False)
-            .sort(["code", "date"])
-        )
+        pdf = pl.from_pandas(df, include_index=False).sort(["code", "date"])
 
         lags = list(range(self.min_lag, self.max_lag + 1))
 
         # 1. 一次性计算所有 lag 的 forward return
         fwd_exprs = []
         for lag in lags:
-            fwd_exprs.append(
-                (pl.col("close").shift(-lag).over("code") / pl.col("close") - 1.0)
-                .alias(f"fwd_{lag}")
-            )
+            fwd_exprs.append((pl.col("close").shift(-lag).over("code") / pl.col("close") - 1.0).alias(f"fwd_{lag}"))
         pdf = pdf.with_columns(fwd_exprs)
 
         results: List[ICLagResult] = []
@@ -281,38 +275,40 @@ class ICDecayAnalyzer:
 
             # 2. 计算每日 rank（average 平秩，与 scipy.spearmanr 一致）
             # polars rank 默认 "average" 即平秩
-            sub = sub.with_columns([
-                pl.col(factor_col).rank("average").over("date").alias("_fr"),
-                pl.col(col).rank("average").over("date").alias("_rr"),
-            ])
+            sub = sub.with_columns(
+                [
+                    pl.col(factor_col).rank("average").over("date").alias("_fr"),
+                    pl.col(col).rank("average").over("date").alias("_rr"),
+                ]
+            )
 
             # 3. 计算 pearson(rank(f), rank(r)) = cov / (std_f * std_r) * (n-1)/n 缩放
             # 直接用去均值内积公式
-            sub = sub.with_columns([
-                (pl.col("_fr") - pl.col("_fr").mean().over("date")).alias("_fx"),
-                (pl.col("_rr") - pl.col("_rr").mean().over("date")).alias("_rx"),
-            ]).with_columns(
-                (pl.col("_fx") * pl.col("_rx")).alias("_num")
-            )
+            sub = sub.with_columns(
+                [
+                    (pl.col("_fr") - pl.col("_fr").mean().over("date")).alias("_fx"),
+                    (pl.col("_rr") - pl.col("_rr").mean().over("date")).alias("_rx"),
+                ]
+            ).with_columns((pl.col("_fx") * pl.col("_rx")).alias("_num"))
 
             # 4. 按 date 聚合
             # 注意：需要排除 rank 后方差为 0 的截面（即原列 nunique < 2）
             # 该类截面 _df 或 _dr 为 0，IC 计算后为 NaN，再过滤
             daily = (
                 sub.group_by("date")
-                .agg([
-                    pl.col("_num").sum().alias("num"),
-                    (pl.col("_fx") ** 2).sum().alias("_df"),
-                    (pl.col("_rx") ** 2).sum().alias("_dr"),
-                    pl.len().alias("n"),
-                    pl.col(factor_col).n_unique().alias("f_nunique"),
-                    pl.col(col).n_unique().alias("r_nunique"),
-                ])
+                .agg(
+                    [
+                        pl.col("_num").sum().alias("num"),
+                        (pl.col("_fx") ** 2).sum().alias("_df"),
+                        (pl.col("_rx") ** 2).sum().alias("_dr"),
+                        pl.len().alias("n"),
+                        pl.col(factor_col).n_unique().alias("f_nunique"),
+                        pl.col(col).n_unique().alias("r_nunique"),
+                    ]
+                )
                 .filter(pl.col("n") >= self.min_cross_size)
                 .filter((pl.col("f_nunique") >= 2) & (pl.col("r_nunique") >= 2))
-                .with_columns(
-                    (pl.col("num") / ((pl.col("_df") * pl.col("_dr")).sqrt())).alias("ic")
-                )
+                .with_columns((pl.col("num") / ((pl.col("_df") * pl.col("_dr")).sqrt())).alias("ic"))
                 # 过滤 NaN IC（_df 或 _dr 为 0 的情形）
                 .filter(pl.col("ic").is_not_nan())
                 .sort("date")
@@ -327,13 +323,8 @@ class ICDecayAnalyzer:
             mean = float(arr.mean())
             std = float(arr.std(ddof=1)) if n > 1 else 0.0
             ir = mean / std if std > 0 else 0.0
-            t_stat = (
-                mean / (std / np.sqrt(n)) if std > 0 and n > 1 else 0.0
-            )
-            p_val = (
-                float(2 * (1 - stats.t.cdf(abs(t_stat), df=n - 1)))
-                if n > 1 else 1.0
-            )
+            t_stat = mean / (std / np.sqrt(n)) if std > 0 and n > 1 else 0.0
+            p_val = float(2 * (1 - stats.t.cdf(abs(t_stat), df=n - 1))) if n > 1 else 1.0
             pos_ratio = float((arr > 0).mean())
 
             results.append(
@@ -351,7 +342,7 @@ class ICDecayAnalyzer:
 
         return results
 
-    def find_optimal_lag(self, results: List[ICLagResult]) -> Optional[int]:
+    def find_optimal_lag(self, results: List[ICLagResult]) -> int | None:
         """IC 绝对值最大的 lag 即为最优持有期 (peak lag)"""
         if not results:
             return None
@@ -360,7 +351,7 @@ class ICDecayAnalyzer:
     def estimate_half_life(
         self,
         results: List[ICLagResult],
-    ) -> Optional[int]:
+    ) -> int | None:
         """
         估算 IC 衰减半衰期 (half-life)
         定义为 IC 绝对值从峰值衰减到 50% 所需的 lag 增量。
@@ -384,7 +375,7 @@ class ICDecayAnalyzer:
         self,
         data: pd.DataFrame,
         factor_col: str,
-        backend: Optional[str] = None,
+        backend: str | None = None,
     ) -> Dict:
         """一次性返回 IC Decay 完整报告"""
         decay = self.calc_ic_decay(data, factor_col, backend=backend)
@@ -396,7 +387,5 @@ class ICDecayAnalyzer:
             "results": [r.to_dict() for r in decay],
             "optimal_lag": optimal_lag,
             "half_life_lag": half_life,
-            "peak_abs_ic": (
-                max(abs(r.ic_mean) for r in decay) if decay else None
-            ),
+            "peak_abs_ic": (max(abs(r.ic_mean) for r in decay) if decay else None),
         }

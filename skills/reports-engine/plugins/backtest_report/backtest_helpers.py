@@ -1,9 +1,9 @@
-# -*- coding: utf-8 -*-
 """策略回测报告插件 — 归因计算辅助（阶段 C：从 engine.py 迁入，自包含）。
 
 包含：
 - compute_portfolio_exposure_timeseries：持仓组合逐日加权因子暴露（M3 单股/少股兜底）
 """
+
 from __future__ import annotations
 
 from typing import List

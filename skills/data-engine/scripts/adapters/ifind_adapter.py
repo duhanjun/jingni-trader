@@ -36,6 +36,7 @@
 - 历史行情 100万 | 实时行情 300万 | 基础数据 60万 | 日内快照 200万 | 高频序列 150万
 - 公告查询 1万次/月（额度敏感，调用须克制）
 """
+
 from __future__ import annotations
 
 import logging
@@ -200,8 +201,12 @@ class IfindAdapter(BaseDataProvider):
     # 对齐注册表 DATA_TYPES，使 engine 以注册表 key 调 supports() 时 ifind 不被跳过
     # （参考 westock_adapter SUPPORTED_DATA_TYPES 双声明做法）。
     SUPPORTED_DATA_TYPES = {
-        "daily", "kline", "realtime", "financial",
-        "market_kline", "market_realtime",
+        "daily",
+        "kline",
+        "realtime",
+        "financial",
+        "market_kline",
+        "market_realtime",
     }
 
     def __init__(self, username: str | None = None, password: str | None = None):
@@ -211,8 +216,13 @@ class IfindAdapter(BaseDataProvider):
             raise DataSourceError("ifind", "iFinD 账号或密码未设置，请配置环境变量 IFIND_USERNAME / IFIND_PASSWORD")
         try:
             from iFinDPy import (
-                THS_iFinDLogin, THS_HQ, THSData, THS_BD,
-                THS_HistoryQuotes, THS_RealtimeQuotes, THS_ReportQuery,
+                THS_iFinDLogin,
+                THS_HQ,
+                THSData,
+                THS_BD,
+                THS_HistoryQuotes,
+                THS_RealtimeQuotes,
+                THS_ReportQuery,
             )
 
             self._THS_iFinDLogin = THS_iFinDLogin
@@ -355,18 +365,31 @@ class IfindAdapter(BaseDataProvider):
         # period -> iFinD 周期码（与注册表 KLINE_PERIODS 标准命名对齐）
         _PERIOD_MAP = {
             # 日级
-            "day": "D", "daily": "D",
-            "week": "W", "weekly": "W",
-            "month": "M", "monthly": "M",
-            "season": "Q", "seasonal": "Q",
-            "year": "Y", "yearly": "Y",
+            "day": "D",
+            "daily": "D",
+            "week": "W",
+            "weekly": "W",
+            "month": "M",
+            "monthly": "M",
+            "season": "Q",
+            "seasonal": "Q",
+            "year": "Y",
+            "yearly": "Y",
             # 分钟级（高频序列额度，免费版受限，但命名须与注册表兼容）
-            "m1": "M1", "1min": "M1", "min": "M1", "minute": "M1",
-            "m5": "M5", "5min": "M5",
-            "m15": "M15", "15min": "M15",
-            "m30": "M30", "30min": "M30",
-            "m60": "M60", "60min": "M60",
-            "m120": "M120", "120min": "M120",
+            "m1": "M1",
+            "1min": "M1",
+            "min": "M1",
+            "minute": "M1",
+            "m5": "M5",
+            "5min": "M5",
+            "m15": "M15",
+            "15min": "M15",
+            "m30": "M30",
+            "30min": "M30",
+            "m60": "M60",
+            "60min": "M60",
+            "m120": "M120",
+            "120min": "M120",
         }
         period_key = str(period).lower()
         if period_key not in _PERIOD_MAP:
@@ -396,7 +419,11 @@ class IfindAdapter(BaseDataProvider):
                 params += f",CPS:{cps}"
             try:
                 result = self._THS_HistoryQuotes(
-                    ifind_symbol, indicators, params, begin, end,
+                    ifind_symbol,
+                    indicators,
+                    params,
+                    begin,
+                    end,
                 )
             except Exception as e:
                 raise NetworkError("ifind", f"THS_HistoryQuotes 查询 {symbol} 异常: {e}") from e
@@ -611,7 +638,10 @@ class IfindAdapter(BaseDataProvider):
             self._validate_symbol(ifind_symbol)
             try:
                 result = self._THS_ReportQuery(
-                    ifind_symbol, "公告类型:全部公告", date_param, "",
+                    ifind_symbol,
+                    "公告类型:全部公告",
+                    date_param,
+                    "",
                 )
             except Exception as e:
                 logger.warning("iFinD 公告查询 %s 异常（降级空返回）: %s", symbol, e)
@@ -626,13 +656,15 @@ class IfindAdapter(BaseDataProvider):
             # 若未来账户开通，解析 data（结构随版本，宽松取列）
             try:
                 for _, r in data.iterrows():
-                    rows.append({
-                        "code": symbol,
-                        "title": str(r.get("title", r.get("标题", None))),
-                        "ann_date": str(r.get("date", r.get("公告日期", None))),
-                        "type": str(r.get("type", r.get("公告类型", None))),
-                        "link": str(r.get("link", r.get("链接", None))),
-                    })
+                    rows.append(
+                        {
+                            "code": symbol,
+                            "title": str(r.get("title", r.get("标题", None))),
+                            "ann_date": str(r.get("date", r.get("公告日期", None))),
+                            "type": str(r.get("type", r.get("公告类型", None))),
+                            "link": str(r.get("link", r.get("链接", None))),
+                        }
+                    )
             except Exception as e:
                 logger.warning("iFinD 公告解析 %s 失败（降级空返回）: %s", symbol, e)
                 rows.append(dict.fromkeys(out_cols) | {"code": symbol})

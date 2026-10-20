@@ -14,6 +14,7 @@ DataFrame 后端：
 > 注意：与 ``FACTOR_BACKEND``（pandas_ta / talib 技术指标后端）语义
 > 不同，本后端作用于 optimizations/ 目录下的向量化热路径。
 """
+
 import logging
 import os
 from typing import Optional
@@ -30,6 +31,7 @@ def _polars_available() -> bool:
     """检查 polars 是否可导入。"""
     try:
         import polars  # noqa: F401
+
         return True
     except ImportError:
         return False
@@ -37,9 +39,7 @@ def _polars_available() -> bool:
 
 # 模块加载时检查并日志提示（仅提示一次）
 if not _polars_available():
-    logger.info(
-        "polars 未安装，使用 pandas 后端。pip install polars>=0.20.0 启用加速"
-    )
+    logger.info("polars 未安装，使用 pandas 后端。pip install polars>=0.20.0 启用加速")
 
 
 # 从环境变量读取默认后端（模块加载时固化，遵循项目硬约束）
@@ -69,7 +69,7 @@ def get_backend(backend: str = "auto") -> str:
     return backend
 
 
-def resolve_backend(backend: Optional[str]) -> str:
+def resolve_backend(backend: str | None) -> str:
     """解析调用方传入的 backend 参数。
 
     - ``None``：使用模块级默认（环境变量 ``QUANT_FACTOR_BACKEND``）

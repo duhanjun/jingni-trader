@@ -17,11 +17,11 @@ References:
     - Brinson, Fachler (1985) — 使用基准收益而非组合收益的 Allocation 项
     - 业界实现: pyfolio, quantstats
 """
+
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Dict
 
-import numpy as np
 import pandas as pd
 
 
@@ -49,8 +49,7 @@ def brinson_fachler(
 
     # 对齐索引
     common = (
-        portfolio_weights.index
-        .intersection(benchmark_weights.index)
+        portfolio_weights.index.intersection(benchmark_weights.index)
         .intersection(portfolio_returns.index)
         .intersection(benchmark_returns.index)
     )
@@ -72,10 +71,7 @@ def brinson_fachler(
     direct = float((w_p * r_p - w_b * r_b).sum())
     diff = abs(total_excess - direct)
     if diff > 1e-6:
-        raise ValueError(
-            f"Brinson-Fachler 分解不闭合: 残差={diff:.6e}, "
-            f"应等于直接计算 {direct:.6f}"
-        )
+        raise ValueError(f"Brinson-Fachler 分解不闭合: 残差={diff:.6e}, 应等于直接计算 {direct:.6f}")
 
     return {
         "allocation_effect": allocation,
@@ -108,9 +104,7 @@ def brinson_by_industry(
 
     rows = []
     for dt in pw.index:
-        result = brinson_fachler(
-            pw.loc[dt], bw.loc[dt], pr.loc[dt], br.loc[dt]
-        )
+        result = brinson_fachler(pw.loc[dt], bw.loc[dt], pr.loc[dt], br.loc[dt])
         if result:
             result["date"] = dt
             rows.append(result)

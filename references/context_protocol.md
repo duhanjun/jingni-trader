@@ -162,7 +162,15 @@ for stage in ctx.target_stages:
 
 ```python
 result = {
-    "success": len(ctx.errors) == 0,
+    # success 由阶段成败决定，**并非** len(ctx.errors) == 0：
+    # 引擎 run_pipeline 初始 success=True，当出现异常时置 False，异常包括
+    # failed_stages 非空（阶段执行失败，见 engine.py execute_stage 失败分支）、
+    # FSM 非法转移、DATA 中止（abort）、合成数据阻断、live 实盘带病降级等。
+    # ctx.errors 仅记录各级告警/错误，不直接决定 success。
+    "success": True,  # 仅当全部目标阶段成功完成且无上述阻断条件
+    "completed_stages": ["DATA", "FACTOR", "REPORT"],
+    "failed_stages": [],
+    "skipped_reports": [],
     "context": ctx.to_dict(),
     "summary": engine._generate_summary()
 }

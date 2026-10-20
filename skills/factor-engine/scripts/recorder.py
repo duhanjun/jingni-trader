@@ -39,16 +39,18 @@ manifest 结构（PRD FE-PP-005）
 - 该 sha256 纳入 P1-3 已建立的 sha256 Manifest 覆盖范围
 - 写盘失败不阻塞主流程（PRD NFR-005）
 """
+
+from __future__ import annotations
+
 from __future__ import annotations
 
 import json
 import logging
 import os
 import platform
-import sys
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List
 from uuid import uuid4
 
 import pandas as pd
@@ -78,8 +80,8 @@ class ExperimentRecorder:
     def __init__(
         self,
         archive_dir: Path,
-        pipeline_config: Optional[List[Dict[str, Any]]] = None,
-        input_data_paths: Optional[List[str]] = None,
+        pipeline_config: List[Dict[str, Any]] | None = None,
+        input_data_paths: List[str] | None = None,
     ) -> None:
         self.archive_dir = Path(archive_dir)
         timestamp = datetime.now().strftime("run_%Y%m%d_%H%M%S")
@@ -93,13 +95,13 @@ class ExperimentRecorder:
 
         self.run_id = uuid4().hex
         self.start_time = datetime.now().isoformat()
-        self._pipeline_config: Optional[List[Dict[str, Any]]] = pipeline_config
+        self._pipeline_config: List[Dict[str, Any]] | None = pipeline_config
         self._input_data_paths: List[str] = list(input_data_paths) if input_data_paths else []
         self._steps: List[Dict[str, Any]] = []
         self._output_artifacts: List[Dict[str, Any]] = []
         self._env_snapshot: Dict[str, Any] = self._snapshot_env()
         self._finalized = False
-        self._manifest_sha256: Optional[str] = None
+        self._manifest_sha256: str | None = None
 
     # ------------------------------------------------------------------
     # 公开 API
@@ -111,12 +113,12 @@ class ExperimentRecorder:
 
     def log_step(
         self,
-        processor: "Processor",
+        processor: Processor,
         df_after: pd.DataFrame,
-        before_rows: Optional[int] = None,
-        before_cols: Optional[List[str]] = None,
-        after_rows: Optional[int] = None,
-        after_cols: Optional[List[str]] = None,
+        before_rows: int | None = None,
+        before_cols: List[str] | None = None,
+        after_rows: int | None = None,
+        after_cols: List[str] | None = None,
     ) -> None:
         """记录单个 Processor 执行后的状态。
 
@@ -158,12 +160,14 @@ class ExperimentRecorder:
 
     def log_output_artifact(self, name: str, path: str) -> None:
         """记录输出产物（如 factor_data.parquet）"""
-        self._output_artifacts.append({
-            "name": name,
-            "path": path,
-        })
+        self._output_artifacts.append(
+            {
+                "name": name,
+                "path": path,
+            }
+        )
 
-    def finalize(self) -> Optional[str]:
+    def finalize(self) -> str | None:
         """写入 manifest.json，返回其 sha256 指纹。
 
         若目录创建失败（内存模式），返回 None。
@@ -200,9 +204,7 @@ class ExperimentRecorder:
         # 接入 artifact_store 的 sha256 机制（PRD FE-PP-009 / Q1-2）
         try:
             self._manifest_sha256 = self._compute_sha256_safe(str(manifest_path))
-            logger.info(
-                f"Recorder: manifest 落盘 {manifest_path} (sha256={self._manifest_sha256[:12]}...)"
-            )
+            logger.info(f"Recorder: manifest 落盘 {manifest_path} (sha256={self._manifest_sha256[:12]}...)")
         except Exception as e:
             logger.warning(f"Recorder 计算 manifest sha256 失败: {e}")
 
@@ -210,7 +212,7 @@ class ExperimentRecorder:
         return self._manifest_sha256
 
     @property
-    def manifest_path(self) -> Optional[Path]:
+    def manifest_path(self) -> Path | None:
         """manifest.json 的完整路径（内存模式下为 None）"""
         if self.run_dir is None:
             return None
@@ -234,26 +236,31 @@ class ExperimentRecorder:
         }
         try:
             import pandas as _pd
+
             env["pandas_version"] = _pd.__version__
         except Exception:
             pass
         try:
             import numpy as _np
+
             env["numpy_version"] = _np.__version__
         except Exception:
             pass
         try:
             import polars as _pl
+
             env["polars_version"] = _pl.__version__
         except Exception:
             pass
         try:
             import scipy as _sp
+
             env["scipy_version"] = _sp.__version__
         except Exception:
             pass
         try:
             import sklearn as _sk
+
             env["sklearn_version"] = _sk.__version__
         except Exception:
             pass
@@ -276,16 +283,18 @@ class ExperimentRecorder:
                 hashes[os.path.basename(path)] = sha
         return hashes
 
-    def _compute_sha256_safe(self, path: str) -> Optional[str]:
+    def _compute_sha256_safe(self, path: str) -> str | None:
         """安全计算 sha256，失败时返回 None"""
         try:
             # 优先使用 P1-3 的 artifact_store.compute_sha256
             try:
                 from scripts.artifact_store import compute_sha256
+
                 return compute_sha256(path)
             except ImportError:
                 # 跨 skill 加载场景：尝试从 factor-engine/scripts 同级目录加载
                 import importlib.util as _ilu
+
                 artifact_store_path = os.path.join(
                     os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
                     "artifact_store.py",
@@ -297,6 +306,7 @@ class ExperimentRecorder:
                     return mod.compute_sha256(path)
                 # 最终 fallback：内置实现
                 import hashlib
+
                 h = hashlib.sha256()
                 with open(path, "rb") as f:
                     for chunk in iter(lambda: f.read(1024 * 1024), b""):

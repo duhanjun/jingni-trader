@@ -11,14 +11,10 @@
 - 使用 sample_panel / sample_panel_with_nan fixture 提供测试数据
 - 每个测试用例独立，不依赖执行顺序
 """
+
 from __future__ import annotations
 
-import os
-import sys
-import importlib.util
-from unittest import mock
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -34,6 +30,7 @@ class TestProcessorBase:
     def test_cannot_instantiate_abstract_class(self, fe_scripts_env):
         """Processor 是抽象类，不能直接实例化"""
         from scripts.processors.base import Processor
+
         with pytest.raises(TypeError, match="abstract"):
             Processor()
 
@@ -49,7 +46,7 @@ class TestProcessorBase:
 
     def test_check_requirements_passes(self, fe_scripts_env):
         """依赖列存在时不抛异常"""
-        from scripts.processors.base import Processor, ProcessContext
+        from scripts.processors.base import Processor
 
         class DummyProcessor(Processor):
             requires = ["code", "date"]
@@ -104,8 +101,10 @@ class TestProcessorBase:
         class P(Processor):
             def __init__(self, alpha=1.0, **kwargs):
                 super().__init__(alpha=alpha, **kwargs)
+
             def __call__(self, df, ctx):
                 return df
+
             def describe(self):
                 return {}
 
@@ -119,8 +118,10 @@ class TestProcessorBase:
         class P(Processor):
             def __init__(self, x=1, **kwargs):
                 super().__init__(x=x, **kwargs)
+
             def __call__(self, df, ctx):
                 return df
+
             def describe(self):
                 return {}
 
@@ -277,6 +278,7 @@ class TestWinsorizeProcessor:
     def test_invalid_method_raises(self, fe_scripts_env):
         """未知 method 抛 ValueError"""
         from scripts.processors.winsorize import WinsorizeProcessor
+
         with pytest.raises(ValueError, match="不支持的 method"):
             WinsorizeProcessor(method="invalid")
 
@@ -364,6 +366,7 @@ class TestFillnaProcessor:
     def test_invalid_method_raises(self, fe_scripts_env):
         """未知 method 抛 ValueError"""
         from scripts.processors.fillna import FillnaProcessor
+
         with pytest.raises(ValueError, match="不支持的 method"):
             FillnaProcessor(method="invalid")
 
@@ -420,6 +423,7 @@ class TestStandardizeProcessor:
     def test_invalid_method_raises(self, fe_scripts_env):
         """未知 method 抛 ValueError"""
         from scripts.processors.standardize import StandardizeProcessor
+
         with pytest.raises(ValueError, match="不支持的 method"):
             StandardizeProcessor(method="invalid")
 
@@ -607,6 +611,7 @@ class TestFusionProcessor:
     def test_invalid_method_raises(self, fe_scripts_env):
         """未知 method 抛 ValueError"""
         from scripts.processors.fusion import FusionProcessor
+
         with pytest.raises(ValueError, match="不支持的 method"):
             FusionProcessor(method="invalid")
 

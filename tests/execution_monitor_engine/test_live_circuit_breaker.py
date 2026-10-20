@@ -54,27 +54,25 @@ def _setup_modules():
     spec.loader.exec_module(config_mod)
 
     base_dir = os.path.join(SCRIPTS_DIR, "base")
-    spec = ilu.spec_from_file_location("scripts.base", os.path.join(base_dir, "__init__.py"),
-                                       submodule_search_locations=[base_dir])
+    spec = ilu.spec_from_file_location(
+        "scripts.base", os.path.join(base_dir, "__init__.py"), submodule_search_locations=[base_dir]
+    )
     bpkg = ilu.module_from_spec(spec)
     sys.modules["scripts.base"] = bpkg
     spec.loader.exec_module(bpkg)
 
-    spec = ilu.spec_from_file_location("scripts.base.circuit_breaker",
-                                       os.path.join(base_dir, "circuit_breaker.py"))
+    spec = ilu.spec_from_file_location("scripts.base.circuit_breaker", os.path.join(base_dir, "circuit_breaker.py"))
     cb_mod = ilu.module_from_spec(spec)
     sys.modules["scripts.base.circuit_breaker"] = cb_mod
     spec.loader.exec_module(cb_mod)
 
-    spec = ilu.spec_from_file_location("scripts.base.base_executor",
-                                       os.path.join(base_dir, "base_executor.py"))
+    spec = ilu.spec_from_file_location("scripts.base.base_executor", os.path.join(base_dir, "base_executor.py"))
     be_mod = ilu.module_from_spec(spec)
     sys.modules["scripts.base.base_executor"] = be_mod
     spec.loader.exec_module(be_mod)
 
     adapters_init = os.path.join(ADAPTERS_DIR, "__init__.py")
-    spec = ilu.spec_from_file_location("scripts.adapters", adapters_init,
-                                       submodule_search_locations=[ADAPTERS_DIR])
+    spec = ilu.spec_from_file_location("scripts.adapters", adapters_init, submodule_search_locations=[ADAPTERS_DIR])
     apkg = ilu.module_from_spec(spec)
     sys.modules["scripts.adapters"] = apkg
     spec.loader.exec_module(apkg)
@@ -91,14 +89,14 @@ def _setup_modules():
         spec.loader.exec_module(mod)
         mods[name.replace("_adapter", "")] = mod
 
-    spec = ilu.spec_from_file_location("execution_monitor_engine_engine",
-                                       os.path.join(EXECUTION_ENGINE_DIR, "engine.py"))
+    spec = ilu.spec_from_file_location(
+        "execution_monitor_engine_engine", os.path.join(EXECUTION_ENGINE_DIR, "engine.py")
+    )
     engine_mod = ilu.module_from_spec(spec)
     sys.modules["execution_monitor_engine_engine"] = engine_mod
     spec.loader.exec_module(engine_mod)
 
-    return {"engine": engine_mod, "config": config_mod, "base_executor": be_mod,
-            "circuit_breaker": cb_mod, **mods}
+    return {"engine": engine_mod, "config": config_mod, "base_executor": be_mod, "circuit_breaker": cb_mod, **mods}
 
 
 @pytest.fixture
@@ -119,9 +117,37 @@ def _loaded_live_adapters(mods):
 
 def _p_live_adapters():
     """按当前树实际存在的适配器参数化，避免陈旧树（无 tdxquant）报错。"""
-    keys = [k for k in ("xtquant", "gm", "tdxquant")
-            if os.path.exists(os.path.join(ADAPTERS_DIR, f"{k}_adapter.py"))]
+    keys = [k for k in ("xtquant", "gm", "tdxquant") if os.path.exists(os.path.join(ADAPTERS_DIR, f"{k}_adapter.py"))]
     return pytest.mark.parametrize("adapter_key", keys)
+
+
+def _patch_xtquant_sdk():
+    """为 xtquant 适配器注入假 ``xtquant`` 模块（放行路径必需的券商 SDK 桩）。
+
+    为什么必须打桩而不是 skip（硬风控用例静默的代价不可接受）：
+    ``XtQuantExecutor.send_order`` 在**风控放行之后**才执行
+    ``from xtquant.xtconstant import STOCK_BUY, STOCK_SELL, FIX_PRICE, LATEST_PRICE``。
+    xtquant 随迅投 QMT 客户端分发、**不在 PyPI**，CI 无法补装；未装时该 ImportError
+    被适配器 ``except Exception`` 兜底成 ``success=False``，于是「风控是否放行」与
+    「券商 SDK 是否装了」被耦合进同一个返回值——放行类断言（限额内应成交、第 3 笔
+    应被频率拦）永远拿不到 True。
+    打桩把二者解耦，用例断言的仍是**风控行为本身**。
+
+    手法与同族 ``test_live_daily_loss_phase2.py`` 的 ``_patch_tdxquant_sdk`` 一致
+    （``mock.patch.dict(sys.modules, ...)``），不引入新依赖。
+
+    ⚠ 常量取值说明：23/24/11/5 仅为**桩占位值**，与真实 QMT 枚举的对应关系
+    **未经本机核对**（本机无 QMT 客户端，xtquant 又不在 PyPI，无法安装比对）。
+    用例只断言 ``order_stock`` 被调用及拒单原因，不依赖这些取值，故不影响断言强度。
+    """
+    xtconstant = mock.MagicMock()
+    xtconstant.STOCK_BUY = 23
+    xtconstant.STOCK_SELL = 24
+    xtconstant.FIX_PRICE = 11
+    xtconstant.LATEST_PRICE = 5
+    xtquant = mock.MagicMock()
+    xtquant.xtconstant = xtconstant
+    return mock.patch.dict(sys.modules, {"xtquant": xtquant, "xtquant.xtconstant": xtconstant})
 
 
 @pytest.mark.skill_execution_monitor_engine
@@ -218,7 +244,10 @@ class TestLiveSingleOrderSize:
         executor._xt_trader.order_stock.return_value = 12345
 
         # 总资产 100 万，委托 5 万（5% < 10% 上限）→ 放行
-        with mock.patch.object(executor, "query_account", return_value={"total_assets": 1_000_000.0}):
+        with (
+            _patch_xtquant_sdk(),
+            mock.patch.object(executor, "query_account", return_value={"total_assets": 1_000_000.0}),
+        ):
             result = executor.send_order(code="600000.SH", side="buy", volume=5000, price=10.0)
 
         assert result["success"] is True
@@ -244,7 +273,10 @@ class TestLiveOrderFrequency:
         executor._xt_trader = mock.MagicMock()
         executor._xt_trader.order_stock.return_value = 1
 
-        with mock.patch.object(executor, "query_account", return_value={"total_assets": 1_000_000.0}):
+        with (
+            _patch_xtquant_sdk(),
+            mock.patch.object(executor, "query_account", return_value={"total_assets": 1_000_000.0}),
+        ):
             ok1 = executor.send_order(code="600000.SH", side="buy", volume=100, price=10.0)
             ok2 = executor.send_order(code="600001.SH", side="buy", volume=100, price=10.0)
             blocked = executor.send_order(code="600002.SH", side="buy", volume=100, price=10.0)

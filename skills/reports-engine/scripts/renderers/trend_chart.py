@@ -1,4 +1,5 @@
 """趋势图渲染器"""
+
 import logging
 from typing import Dict, Any
 
@@ -36,11 +37,11 @@ def render_trend_chart(factor_values: Dict[str, Any], hint: str = "") -> str:
             except (ValueError, TypeError):
                 formatted = str(val)
 
-        items.append(f'''
+        items.append(f"""
         <div class="trend-item">
             <span class="trend-label">{label}</span>
             <span class="trend-value {direction_cls}">{formatted} {direction}</span>
-        </div>''')
+        </div>""")
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     return f'{hint_html}<div class="trend-list">{"".join(items)}</div>'

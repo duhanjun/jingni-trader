@@ -9,6 +9,7 @@
 - 数据不足（< 60 行）
 - 空 DataFrame
 """
+
 from __future__ import annotations
 
 import os
@@ -19,8 +20,6 @@ from unittest import mock
 import pytest
 import pandas as pd
 import numpy as np
-
-from synthetic_data import make_synthetic_daily
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -35,8 +34,7 @@ def _load_multi_timeframe():
     模块加载后 HAS_TALIB=True，但 talib 函数返回 MagicMock。
     测试中通过 monkeypatch HAS_TALIB=False 强制走纯 pandas 回退路径。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -45,9 +43,7 @@ def _load_multi_timeframe():
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
-    target_path = os.path.join(
-        FACTOR_ENGINE_DIR, "scripts", "multi_timeframe.py"
-    )
+    target_path = os.path.join(FACTOR_ENGINE_DIR, "scripts", "multi_timeframe.py")
     spec = ilu.spec_from_file_location("_fe_multi_timeframe", target_path)
     mod = ilu.module_from_spec(spec)
     sys.modules["_fe_multi_timeframe"] = mod
@@ -73,20 +69,23 @@ def _make_single_stock_df(n_days=120, start="2023-06-01", seed=42):
     highs = np.maximum(opens, closes) * (1 + np.abs(rng.normal(0, 0.005, n_days)))
     lows = np.minimum(opens, closes) * (1 - np.abs(rng.normal(0, 0.005, n_days)))
     vol = rng.randint(1_000_000, 10_000_000, n_days)
-    return pd.DataFrame({
-        "code": "000001.SZ",
-        "date": dates,
-        "open": opens.round(2),
-        "high": highs.round(2),
-        "low": lows.round(2),
-        "close": closes.round(2),
-        "volume": vol,
-    })
+    return pd.DataFrame(
+        {
+            "code": "000001.SZ",
+            "date": dates,
+            "open": opens.round(2),
+            "high": highs.round(2),
+            "low": lows.round(2),
+            "close": closes.round(2),
+            "volume": vol,
+        }
+    )
 
 
 # =====================================================================
 # analyze() 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -184,6 +183,7 @@ class TestMultiTimeframeAnalyze:
 # _resample() 测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestResample:
@@ -242,21 +242,23 @@ class TestResample:
 
         # 构造 5 个交易日的数据（恰好一周）
         dates = pd.bdate_range("2024-01-01", periods=5)
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            "open": [10.0, 11.0, 12.0, 13.0, 14.0],
-            "high": [10.5, 11.5, 12.5, 13.5, 14.5],
-            "low": [9.5, 10.5, 11.5, 12.5, 13.5],
-            "close": [11.0, 12.0, 13.0, 14.0, 15.0],
-            "volume": [1000, 2000, 3000, 4000, 5000],
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                "open": [10.0, 11.0, 12.0, 13.0, 14.0],
+                "high": [10.5, 11.5, 12.5, 13.5, 14.5],
+                "low": [9.5, 10.5, 11.5, 12.5, 13.5],
+                "close": [11.0, 12.0, 13.0, 14.0, 15.0],
+                "volume": [1000, 2000, 3000, 4000, 5000],
+            }
+        )
         weekly = analyzer._resample(df, "weekly")
         assert len(weekly) == 1
         row = weekly.iloc[0]
         assert row["open"] == 10.0  # first
         assert row["high"] == 14.5  # max
-        assert row["low"] == 9.5    # min
+        assert row["low"] == 9.5  # min
         assert row["close"] == 15.0  # last
         assert row["volume"] == 15000  # sum
 
@@ -264,6 +266,7 @@ class TestResample:
 # =====================================================================
 # _detect_resonance() 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
@@ -333,6 +336,7 @@ class TestDetectResonance:
 # _detect_divergence() 测试
 # =====================================================================
 
+
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit
 class TestDetectDivergence:
@@ -376,6 +380,7 @@ class TestDetectDivergence:
 # =====================================================================
 # _empty_result() 测试
 # =====================================================================
+
 
 @pytest.mark.skill_factor_engine
 @pytest.mark.unit

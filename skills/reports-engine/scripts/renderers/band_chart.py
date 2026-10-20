@@ -1,4 +1,5 @@
 """通道图渲染器（布林带）"""
+
 import logging
 from typing import Dict, Any
 
@@ -25,9 +26,9 @@ def render_band_chart(factor_values: Dict[str, Any], hint: str = "") -> str:
         except (ValueError, TypeError, ZeroDivisionError):
             pass
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     table_html = f'<table class="band-table">{"".join(rows)}</table>'
-    return f'{hint_html}{table_html}{width}'
+    return f"{hint_html}{table_html}{width}"
 
 
 def _make_row(label: str, val: Any, cls: str) -> str:

@@ -12,6 +12,7 @@
 - 与旧 ``FactorEngine.factor_fusion`` 输出结构完全一致
 - NaN 隔离：缺失因子的 rank 填充为 0.5 中性值，避免 0 权重×NaN 污染
 """
+
 from __future__ import annotations
 
 import logging
@@ -49,10 +50,7 @@ class FusionProcessor(Processor):
             **kwargs,
         )
         if method not in ("ic_weighted", "equal_weighted"):
-            raise ValueError(
-                f"FusionProcessor 不支持的 method: {method}"
-                f"（可选 ic_weighted/equal_weighted）"
-            )
+            raise ValueError(f"FusionProcessor 不支持的 method: {method}（可选 ic_weighted/equal_weighted）")
         self.method = method
         self.forward_period_for_weight = forward_period_for_weight
 
@@ -77,15 +75,13 @@ class FusionProcessor(Processor):
             if factor not in df.columns:
                 logger.warning(f"FusionProcessor: 因子 {factor} 不在 df 中，跳过")
                 continue
-            normalized[f"{factor}_rank"] = df.groupby("date")[factor].transform(
-                lambda x: x.rank(pct=True)
-            ).fillna(0.5)  # NaN 隔离
+            normalized[f"{factor}_rank"] = (
+                df.groupby("date")[factor].transform(lambda x: x.rank(pct=True)).fillna(0.5)
+            )  # NaN 隔离
 
-        rank_cols = [
-            f"{f}_rank" for f in selected_factors if f"{f}_rank" in normalized.columns
-        ]
+        rank_cols = [f"{f}_rank" for f in selected_factors if f"{f}_rank" in normalized.columns]
         normalized["alpha_score"] = 0.0
-        for f, col in zip(selected_factors, rank_cols):
+        for f, col in zip(selected_factors, rank_cols, strict=False):
             w = weights.get(f, 0)
             normalized["alpha_score"] += w * normalized[col]
 
@@ -120,7 +116,7 @@ class FusionProcessor(Processor):
             weights = {k: v / total_ic_ir for k, v in weights.items()}
         else:
             n = len(selected_factors)
-            weights = {k: 1.0 / n for k in selected_factors}
+            weights = dict.fromkeys(selected_factors, 1.0 / n)
 
         return weights
 

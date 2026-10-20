@@ -11,7 +11,10 @@
 
 依赖: pandas / numpy / scipy（均在 requirements.txt 中）
 """
-from typing import List, Dict, Optional
+
+from __future__ import annotations
+
+from typing import List, Dict
 
 import numpy as np
 import pandas as pd
@@ -41,7 +44,7 @@ class SupportResistanceCalculator:
     # 公共入口
     # ================================================================
 
-    def calculate_all(self, df: pd.DataFrame, current_price: Optional[float] = None) -> Dict:
+    def calculate_all(self, df: pd.DataFrame, current_price: float | None = None) -> Dict:
         """
         综合计算支撑阻力位，返回结构化结果
 
@@ -70,10 +73,7 @@ class SupportResistanceCalculator:
             return empty_result
 
         # 确保按日期升序
-        if "date" in df.columns:
-            df = df.sort_values("date").reset_index(drop=True)
-        else:
-            df = df.reset_index(drop=True)
+        df = df.sort_values("date").reset_index(drop=True) if "date" in df.columns else df.reset_index(drop=True)
 
         if current_price is None:
             current_price = float(df["close"].iloc[-1])
@@ -127,7 +127,7 @@ class SupportResistanceCalculator:
     # 方法一：前期高点/低点（滚动窗口局部极值）
     # ================================================================
 
-    def _prior_highs_lows(self, df: pd.DataFrame, windows: Optional[List[int]] = None) -> List[Dict]:
+    def _prior_highs_lows(self, df: pd.DataFrame, windows: List[int] | None = None) -> List[Dict]:
         """
         前期高点/低点（滚动窗口局部极值）
 
@@ -161,19 +161,23 @@ class SupportResistanceCalculator:
             strength = self.EXTREMA_STRENGTH.get(w, "中")
 
             for idx in max_idx:
-                results.append({
-                    "price": round(float(highs[idx]), 4),
-                    "type_label": f"前高({w}日)",
-                    "strength": strength,
-                    "method": "prior_high",
-                })
+                results.append(
+                    {
+                        "price": round(float(highs[idx]), 4),
+                        "type_label": f"前高({w}日)",
+                        "strength": strength,
+                        "method": "prior_high",
+                    }
+                )
             for idx in min_idx:
-                results.append({
-                    "price": round(float(lows[idx]), 4),
-                    "type_label": f"前低({w}日)",
-                    "strength": strength,
-                    "method": "prior_low",
-                })
+                results.append(
+                    {
+                        "price": round(float(lows[idx]), 4),
+                        "type_label": f"前低({w}日)",
+                        "strength": strength,
+                        "method": "prior_low",
+                    }
+                )
 
         return results
 
@@ -200,12 +204,14 @@ class SupportResistanceCalculator:
             ma_val = ma.iloc[-1]
             if pd.isna(ma_val):
                 continue
-            results.append({
-                "price": round(float(ma_val), 4),
-                "type_label": f"MA{period}",
-                "strength": self.MA_STRENGTH.get(period, "中"),
-                "method": f"ma_{period}",
-            })
+            results.append(
+                {
+                    "price": round(float(ma_val), 4),
+                    "type_label": f"MA{period}",
+                    "strength": self.MA_STRENGTH.get(period, "中"),
+                    "method": f"ma_{period}",
+                }
+            )
         return results
 
     # ================================================================
@@ -225,20 +231,21 @@ class SupportResistanceCalculator:
         for lv in fib_levels:
             if lv["level"] in (0.0, 1.0):
                 continue
-            results.append({
-                "price": lv["price"],
-                "type_label": f"斐波那契{lv['name']}",
-                "strength": "中",
-                "method": "fibonacci",
-            })
+            results.append(
+                {
+                    "price": lv["price"],
+                    "type_label": f"斐波那契{lv['name']}",
+                    "strength": "中",
+                    "method": "fibonacci",
+                }
+            )
         return results
 
     # ================================================================
     # 方法四：布林带边界
     # ================================================================
 
-    def _bollinger_levels(self, df: pd.DataFrame, window: int = 20,
-                          num_std: float = 2.0) -> List[Dict]:
+    def _bollinger_levels(self, df: pd.DataFrame, window: int = 20, num_std: float = 2.0) -> List[Dict]:
         """
         布林带边界
 
@@ -260,26 +267,32 @@ class SupportResistanceCalculator:
         mid_val = ma.iloc[-1]
 
         if not pd.isna(upper_val):
-            results.append({
-                "price": round(float(upper_val), 4),
-                "type_label": "布林带上轨",
-                "strength": "中",
-                "method": "bollinger_upper",
-            })
+            results.append(
+                {
+                    "price": round(float(upper_val), 4),
+                    "type_label": "布林带上轨",
+                    "strength": "中",
+                    "method": "bollinger_upper",
+                }
+            )
         if not pd.isna(lower_val):
-            results.append({
-                "price": round(float(lower_val), 4),
-                "type_label": "布林带下轨",
-                "strength": "中",
-                "method": "bollinger_lower",
-            })
+            results.append(
+                {
+                    "price": round(float(lower_val), 4),
+                    "type_label": "布林带下轨",
+                    "strength": "中",
+                    "method": "bollinger_lower",
+                }
+            )
         if not pd.isna(mid_val):
-            results.append({
-                "price": round(float(mid_val), 4),
-                "type_label": "布林带中轨",
-                "strength": "弱",
-                "method": "bollinger_middle",
-            })
+            results.append(
+                {
+                    "price": round(float(mid_val), 4),
+                    "type_label": "布林带中轨",
+                    "strength": "弱",
+                    "method": "bollinger_middle",
+                }
+            )
         return results
 
     # ================================================================
@@ -319,20 +332,21 @@ class SupportResistanceCalculator:
                     best[rn] = (strength, step)
 
         for rn, (strength, step) in best.items():
-            results.append({
-                "price": round(float(rn), 4),
-                "type_label": f"整数关口({step})",
-                "strength": strength,
-                "method": "round_number",
-            })
+            results.append(
+                {
+                    "price": round(float(rn), 4),
+                    "type_label": f"整数关口({step})",
+                    "strength": strength,
+                    "method": "round_number",
+                }
+            )
         return results
 
     # ================================================================
     # 方法六：密集成交区（成交量加权均价区间）
     # ================================================================
 
-    def _vwap_zones(self, df: pd.DataFrame, lookback: int = 60,
-                    num_bins: int = 20) -> List[Dict]:
+    def _vwap_zones(self, df: pd.DataFrame, lookback: int = 60, num_bins: int = 20) -> List[Dict]:
         """
         密集成交区（成交量加权均价区间）
 
@@ -394,20 +408,21 @@ class SupportResistanceCalculator:
                     strength = "强"
                 else:
                     strength = "中"
-                results.append({
-                    "price": round(float(bin_center), 4),
-                    "type_label": "密集成交区",
-                    "strength": strength,
-                    "method": "vwap_zone",
-                })
+                results.append(
+                    {
+                        "price": round(float(bin_center), 4),
+                        "type_label": "密集成交区",
+                        "strength": strength,
+                        "method": "vwap_zone",
+                    }
+                )
         return results
 
     # ================================================================
     # 辅助：去重
     # ================================================================
 
-    def _deduplicate(self, levels: List[Dict], ref_price: float,
-                     tol_pct: float = 0.001) -> List[Dict]:
+    def _deduplicate(self, levels: List[Dict], ref_price: float, tol_pct: float = 0.001) -> List[Dict]:
         """
         去重：价位相近（容差 0.1%）的合并为一条，保留更强级别。
         若强度相同则保留先出现者。
@@ -422,8 +437,9 @@ class SupportResistanceCalculator:
             tol = max(abs(prev_price) * tol_pct, 0.01)
             if abs(lv["price"] - prev_price) <= tol:
                 # 相近 → 合并，保留更强级别
-                if (self._STRENGTH_RANK.get(lv.get("strength", "中"), 0)
-                        > self._STRENGTH_RANK.get(result[-1].get("strength", "中"), 0)):
+                if self._STRENGTH_RANK.get(lv.get("strength", "中"), 0) > self._STRENGTH_RANK.get(
+                    result[-1].get("strength", "中"), 0
+                ):
                     result[-1] = lv
             else:
                 result.append(lv)

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """绩效归因报告生成器（真实数据验证用）。
 
 用真实数据源（默认 baostock）拉取标的日线，构造一组"低价买入 → 高价卖出"
@@ -14,21 +13,19 @@ EXECUTION 下单，直接用真实行情构造成交记录，验证 attribution_
 用法：
     python scripts/gen_attribution_report.py [--out DIR] [--work-dir DIR]
 """
+
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import logging
 import os
 import sys
-from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-logging.basicConfig(level=logging.WARNING,
-                    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logging.basicConfig(level=logging.WARNING, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 STOCK_POOL = ["600000.SH", "000001.SZ", "600036.SH", "601318.SH", "000858.SZ"]
 START = "2023-01-01"
@@ -53,8 +50,12 @@ def _fetch_real_prices(work_dir: str):
         for code in STOCK_POOL:
             sym = ("sh." if code.endswith(".SH") else "sz.") + code.split(".")[0]
             rs = bs.query_history_k_data_plus(
-                sym, "date,code,open,high,low,close,volume",
-                start_date=START, end_date=END, frequency="d", adjustflag="2",
+                sym,
+                "date,code,open,high,low,close,volume",
+                start_date=START,
+                end_date=END,
+                frequency="d",
+                adjustflag="2",
             )
             rows = []
             while rs.error_code == "0" and rs.next():
@@ -101,30 +102,45 @@ def _build_ledger(prices: dict, exec_dir: str):
         commission_buy = buy_cost * 0.0003
         cash -= buy_cost + commission_buy
 
-        records.append({
-            "execution_id": f"buy_{code}_{buy_date}",
-            "trade_date": buy_date, "code": code, "side": "buy",
-            "shares": shares, "price": round(buy_price, 3),
-            "commission": round(commission_buy, 2), "stamp_tax": 0.0,
-            "slippage_cost": round(buy_cost * 0.001, 2),
-            "position_after_shares": shares, "cash_after": round(cash, 2),
-            "nav_after": round(cash + buy_cost, 2), "confirmed": True,
-        })
+        records.append(
+            {
+                "execution_id": f"buy_{code}_{buy_date}",
+                "trade_date": buy_date,
+                "code": code,
+                "side": "buy",
+                "shares": shares,
+                "price": round(buy_price, 3),
+                "commission": round(commission_buy, 2),
+                "stamp_tax": 0.0,
+                "slippage_cost": round(buy_cost * 0.001, 2),
+                "position_after_shares": shares,
+                "cash_after": round(cash, 2),
+                "nav_after": round(cash + buy_cost, 2),
+                "confirmed": True,
+            }
+        )
 
         sell_value = shares * sell_price
         commission_sell = sell_value * 0.0003
         stamp_sell = sell_value * 0.0005
         cash += sell_value - commission_sell - stamp_sell
-        records.append({
-            "execution_id": f"sell_{code}_{sell_date}",
-            "trade_date": sell_date, "code": code, "side": "sell",
-            "shares": shares, "price": round(sell_price, 3),
-            "commission": round(commission_sell, 2),
-            "stamp_tax": round(stamp_sell, 2),
-            "slippage_cost": round(sell_value * 0.001, 2),
-            "position_after_shares": 0, "cash_after": round(cash, 2),
-            "nav_after": round(cash, 2), "confirmed": True,
-        })
+        records.append(
+            {
+                "execution_id": f"sell_{code}_{sell_date}",
+                "trade_date": sell_date,
+                "code": code,
+                "side": "sell",
+                "shares": shares,
+                "price": round(sell_price, 3),
+                "commission": round(commission_sell, 2),
+                "stamp_tax": round(stamp_sell, 2),
+                "slippage_cost": round(sell_value * 0.001, 2),
+                "position_after_shares": 0,
+                "cash_after": round(cash, 2),
+                "nav_after": round(cash, 2),
+                "confirmed": True,
+            }
+        )
 
     if len(records) < 2:
         raise RuntimeError("构造的交易记录不足，无法生成有意义的归因报告")
@@ -133,8 +149,7 @@ def _build_ledger(prices: dict, exec_dir: str):
         for r in records:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     with open(trade_log_path, "w", encoding="utf-8") as f:
-        json.dump({"records": records, "init_capital": INIT_CAPITAL},
-                  f, ensure_ascii=False, indent=2)
+        json.dump({"records": records, "init_capital": INIT_CAPITAL}, f, ensure_ascii=False, indent=2)
     print(f"  账本已构造: {ledger_path} ({len(records)} 条成交)")
     return ledger_path, trade_log_path
 
@@ -157,6 +172,7 @@ def main() -> int:
 
     # 构造 ctx 并指向 EXECUTION 产物
     import engine
+
     master = engine.MasterEngine()
     ctx = master.parse_intent("生成上个月实盘绩效归因报告")
     ctx.stock_pool = list(STOCK_POOL)
@@ -164,13 +180,34 @@ def main() -> int:
     ctx.end_date = END
     ctx.metadata["report_intent"] = "attribution"
     ctx.update_artifact("EXECUTION", os.path.join(exec_dir, "trade_log.json"))
+    # ── W3 REVISE 建议 5：本脚本必须**显式声明** EXECUTION metadata ──────────
+    # 为什么选「声明 metadata」而不是「文件头注一句演示脚本」：
+    #   本脚本走的是 `plugin.render(...)` **直调插件**路径，绕过了
+    #   reports-engine 的 `_run_plugin_enhanced`，因此 N2 判据（本轮有无成交）
+    #   拿不到任何 engine 侧组装的 metadata。若不声明，判据读到 None →
+    #   口径未知 → 既不拦也不留痕（W3 REVISE 建议 4 会 WARN 一条），
+    #   而把"演示脚本"写进注释并不能消除这个静默。
+    # 声明的是**真值**（本脚本确实构造了 N 笔成交并写入账本），故 e2e 语义与
+    # 生产一致：有成交 → 出报告；若 N 为 0，插件会按契约拒绝渲染（报错即报错，
+    # 不静默出一份空壳报告）。
+    # 注：本脚本属 e2e/演示用途（构造模拟账本 + 拉真实行情渲染归因报告），
+    # 不是生产口径的报告生成入口。
+    with open(ledger_path, encoding="utf-8") as _f:
+        _n_fills = sum(1 for _line in _f if _line.strip())
+    ctx.metadata["EXECUTION"] = {
+        "orders_executed": _n_fills,
+        "degraded": False,
+        "ledger_written": True,
+        "source": "gen_attribution_report_e2e",
+    }
 
     # 切换到 REPORTS skill 的 scripts 包，确保 attribution_analyzer 等可导入
     engine._register_subskill_scripts("REPORT")
     # 将 REPORTS skill 根目录加入 sys.path，使 plugins 包可导入
     reports_root = os.path.join(ROOT, "skills", "reports-engine")
-    if reports_root not in sys.path:
-        sys.path.insert(0, reports_root)
+    while reports_root in sys.path:
+        sys.path.remove(reports_root)
+    sys.path.insert(0, reports_root)  # 先移除再置顶（syspath.shadowing 门禁处方：只判存在不保证优先）
 
     print("生成归因报告...")
     from plugins.registry import get as plugin_get
@@ -181,7 +218,7 @@ def main() -> int:
     if plugin is None or not plugin.render:
         raise RuntimeError("attribution_report 插件未注册或无 render")
 
-    html_path = plugin.render(None, ctx, os.path.abspath(args.out))
+    plugin.render(None, ctx, os.path.abspath(args.out))
     size = os.path.getsize(os.path.abspath(args.out))
     print(f"报告已生成: {os.path.abspath(args.out)} ({size} bytes)")
     return 0

@@ -1,4 +1,5 @@
 """K线形态信号列表渲染器"""
+
 import logging
 from typing import Dict, Any
 
@@ -20,10 +21,12 @@ def render_pattern_list(factor_values: Dict[str, Any], hint: str = "") -> str:
             if meta:
                 label = meta.description
         formatted = str(val) if val is not None else "—"
-        items.append(f'<div class="pattern-item"><span class="pattern-label">{label}</span><span class="pattern-value">{formatted}</span></div>')
+        items.append(
+            f'<div class="pattern-item"><span class="pattern-label">{label}</span><span class="pattern-value">{formatted}</span></div>'
+        )
 
     if not items:
         items.append('<div class="pattern-item"><span class="pattern-label">近期无明显K线形态信号</span></div>')
 
-    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ''
+    hint_html = f'<p class="analysis-hint">{hint}</p>' if hint else ""
     return f'{hint_html}<div class="pattern-list">{"".join(items)}</div>'

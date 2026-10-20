@@ -12,10 +12,11 @@
 - 依赖检查基于 ``requires`` 列表，校验 df 是否包含必需列
 - 中间结果不复制大 DataFrame，仅传引用（PRD Q1-1 决策）
 """
+
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import pandas as pd
 
@@ -65,14 +66,9 @@ class ProcessorChain:
         seen_names = set()
         for i, p in enumerate(self.processors):
             if not isinstance(p, Processor):
-                raise ChainValidationError(
-                    f"processors[{i}] 不是 Processor 实例: {type(p).__name__}"
-                )
+                raise ChainValidationError(f"processors[{i}] 不是 Processor 实例: {type(p).__name__}")
             if p.name in seen_names:
-                logger.warning(
-                    f"ProcessorChain: 检测到同名 Processor '{p.name}'，"
-                    f"如需多次执行同一工序请显式重命名"
-                )
+                logger.warning(f"ProcessorChain: 检测到同名 Processor '{p.name}'，如需多次执行同一工序请显式重命名")
             seen_names.add(p.name)
 
     def run(self, df: pd.DataFrame, ctx: ProcessContext) -> pd.DataFrame:
@@ -156,9 +152,7 @@ class ProcessorChain:
                 logger.warning(f"ProcessorChain: fail_fast=False，跳过 {step_name} 继续执行")
 
         # 汇总日志
-        logger.info(
-            f"ProcessorChain: 执行完成 (executed={executed}, skipped={skipped})"
-        )
+        logger.info(f"ProcessorChain: 执行完成 (executed={executed}, skipped={skipped})")
         if errors:
             ctx.metadata.setdefault("chain_errors", []).extend(errors)
 

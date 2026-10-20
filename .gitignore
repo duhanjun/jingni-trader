@@ -64,13 +64,13 @@ _reports_e2e/
 _e2e_workdir/
 _repro_*.py
 
-# 外部测试运行器的临时目录（pytest tmp_path 残留，运行时生成，不入库）
-.pt_cleanup/
-
-# CodeBuddy IDE 自动生成的 AI 上下文目录（memory/ + rules/，非运行代码，不入库）
-# 注：CODEBUDDY.md 单文件已在下方忽略，此为其目录形态
-.codebuddy/
-
 # 崩溃转储与 mlflow 运行产物（原生 SDK 段错误/实验日志，不入库）
 *.dmp
 mlruns/
+
+# 运行时态目录（2026-08-30）：skill 版本检查的节流时间戳等运行期状态落在此，
+# 每次引擎实例化都会读写 → 若纳入版本控制会造成「运行即产生 diff」
+# （历史事故：last_check 曾写回 skill-sync.yml，跑一次脏一个版本控制文件，
+#   已两次人工还原，且在并行作业下会污染他人 commit）。
+# 注：本目录为运行态，A→B 镜像脚本的 EXCLUDE_SEGMENTS 已剔除 runtime，不会污染共享层。
+runtime/

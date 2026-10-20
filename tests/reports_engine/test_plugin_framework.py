@@ -5,6 +5,7 @@
 - loader:   扫描/加载示例插件
 - 端到端:   run() 路由触发插件生成报告
 """
+
 from __future__ import annotations
 
 import os
@@ -59,9 +60,7 @@ def _load_engine():
     scripts_dir = os.path.join(REPORTS_ENGINE_DIR, "scripts")
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
-        spec = ilu.spec_from_file_location(
-            "scripts", init_py, submodule_search_locations=[scripts_dir]
-        )
+        spec = ilu.spec_from_file_location("scripts", init_py, submodule_search_locations=[scripts_dir])
         pkg = ilu.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
@@ -80,6 +79,7 @@ def _load_plugins():
     """加载插件框架模块（registry/loader）。"""
     if not _PLUGIN_MODULES:
         from plugins import registry, loader
+
         _PLUGIN_MODULES["registry"] = registry
         _PLUGIN_MODULES["loader"] = loader
     return _PLUGIN_MODULES
@@ -98,21 +98,71 @@ def _make_ctx(stock_pool=None, user_intent=""):
 
 
 def _make_data_artifact():
-    """构造 DATA 产物（parquet），返回路径。"""
-    data_dir = os.path.join(ROOT, "workspace", "test_plugin_data")
+    """构造 DATA 产物（parquet），返回路径。
+
+    落盘位置改为 QUANT_WORK_DIR（OPEN-2026-0831-20 / W2）：原实现硬编码
+    `os.path.join(ROOT, "workspace", "test_plugin_data")`，绕过 `isolated_work_dir`
+    隔离，把测试数据写进真实 workspace。改为写入 QUANT_WORK_DIR 下，与全局隔离
+    fixture（conftest `_isolate_quant_work_dir_session`）同源——测试运行态数据
+    一律落在临时工作目录，不再污染真实 `workspace/`。
+    """
+    work_dir = os.environ.get("QUANT_WORK_DIR", "./workspace")
+    data_dir = os.path.join(work_dir, "test_plugin_data")
     os.makedirs(data_dir, exist_ok=True)
     dates = pd.date_range("2024-01-01", "2024-03-31", freq="B")
     rng = np.random.default_rng(42)
     px = 100.0
     rows = []
     for d in dates:
-        px *= (1 + rng.normal(0.001, 0.02))
-        rows.append({"date": d, "code": "002594.SZ", "close": px,
-                     "volume": int(1e6 + 1e5 * np.random.random()),
-                     "amount": px * 1e6, "open": px * 0.99, "high": px * 1.01, "low": px * 0.98})
+        px *= 1 + rng.normal(0.001, 0.02)
+        rows.append(
+            {
+                "date": d,
+                "code": "002594.SZ",
+                "close": px,
+                "volume": int(1e6 + 1e5 * np.random.random()),
+                "amount": px * 1e6,
+                "open": px * 0.99,
+                "high": px * 1.01,
+                "low": px * 0.98,
+            }
+        )
     path = os.path.join(data_dir, "data.parquet")
     pd.DataFrame(rows).to_parquet(path, index=False)
     return path
+
+
+# ── F17 测试隔离：QUANT_WORK_DIR（2026-08-31）────────────────────────────
+# 为何不能只 setenv：scripts/config.py 的 WORK_DIR/DATA_DIR/BACKTEST_DIR...
+# 是**导入期模块级常量**（config.py:9-17），导入时已快照，裸 setenv 对已导入
+# 的模块无效。故必须「setenv + 重载 scripts 模块」，让 config 在新 env 下重算。
+#
+# 原用例裸写 os.environ["QUANT_WORK_DIR"] = "./workspace" 且不还原 → env 泄漏
+# 到同会话后续用例，把测试数据写进真实 workspace（F17 根因）。
+try:  # tests/ 是包（存在 __init__.py），按包路径导入
+    from tests.conftest import _reset_master_scripts
+except ImportError:  # 非包布局下退化为顶层 conftest
+    from conftest import _reset_master_scripts
+
+
+@pytest.fixture(autouse=True)
+def isolated_work_dir(tmp_path, monkeypatch):
+    """把 QUANT_WORK_DIR 隔离到 tmp_path，杜绝测试写脏真实 workspace。
+
+    执行顺序：conftest.py 的 autouse `_isolate_scripts_module` 先跑（conftest
+    级 autouse 优先于模块级），本 fixture 在其之后跑；故此处 setenv 后需再
+    重载一次 scripts 模块，保证测试体内 `import scripts.config` 读到新 WORK_DIR。
+    """
+    work_dir = tmp_path / "workspace"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("QUANT_WORK_DIR", str(work_dir))
+    _reset_master_scripts()
+    yield work_dir
+    # 出口断言①：用例执行期间 env 未被改写回真实 workspace 相对路径。
+    # （env 还原由 monkeypatch 在本 fixture 之后完成，故此处仍应等于注入值）
+    assert os.environ.get("QUANT_WORK_DIR") == str(work_dir), (
+        "F17：QUANT_WORK_DIR 在用例执行期间被改写（疑似写回真实 workspace）"
+    )
 
 
 @pytest.mark.skill_reports_engine
@@ -123,9 +173,7 @@ class TestReportPluginMatches:
     def test_keyword_trigger(self):
         plugins = _load_plugins()
         registry = plugins["registry"]
-        plugin = registry.ReportPlugin(
-            id="kw", label="关键词", triggers=[{"keyword": ["资金流", "北向"]}]
-        )
+        plugin = registry.ReportPlugin(id="kw", label="关键词", triggers=[{"keyword": ["资金流", "北向"]}])
         ctx = _make_ctx(user_intent="分析 002594.SZ 的资金流")
         assert plugin.matches(ctx) is True
         ctx2 = _make_ctx(user_intent="分析 002594.SZ 的技术面")
@@ -146,9 +194,7 @@ class TestReportPluginMatches:
     def test_artifact_trigger(self):
         plugins = _load_plugins()
         registry = plugins["registry"]
-        plugin = registry.ReportPlugin(
-            id="art", label="产物", triggers=[{"artifact": "BACKTEST"}], requires=[]
-        )
+        plugin = registry.ReportPlugin(id="art", label="产物", triggers=[{"artifact": "BACKTEST"}], requires=[])
         ctx = _make_ctx()
         # 无产物 → 不触发
         assert plugin.matches(ctx) is False
@@ -160,9 +206,7 @@ class TestReportPluginMatches:
     def test_disabled_plugin_not_match(self):
         plugins = _load_plugins()
         registry = plugins["registry"]
-        plugin = registry.ReportPlugin(
-            id="off", label="关闭", enabled=False, triggers=[{"keyword": ["资金流"]}]
-        )
+        plugin = registry.ReportPlugin(id="off", label="关闭", enabled=False, triggers=[{"keyword": ["资金流"]}])
         ctx = _make_ctx(user_intent="资金流")
         assert plugin.matches(ctx) is False
 
@@ -170,8 +214,7 @@ class TestReportPluginMatches:
         plugins = _load_plugins()
         registry = plugins["registry"]
         plugin = registry.ReportPlugin(
-            id="req", label="需要产物", requires=["FACTOR"],
-            triggers=[{"keyword": ["资金流"]}]
+            id="req", label="需要产物", requires=["FACTOR"], triggers=[{"keyword": ["资金流"]}]
         )
         ctx = _make_ctx(user_intent="资金流")
         assert plugin.matches(ctx) is False
@@ -248,7 +291,8 @@ class TestPluginE2E:
         )
         ctx.metadata["report_intent"] = "technical"
         ctx.update_artifact("DATA", data_path)
-        os.environ["QUANT_WORK_DIR"] = "./workspace"
+        # F17：QUANT_WORK_DIR 已由 isolated_work_dir fixture 隔离到 tmp_path，
+        # 此处不再裸写环境变量（裸写会泄漏到同会话后续用例，写脏真实 workspace）。
 
         mod = _load_engine()
         result = mod.run(ctx)
@@ -256,7 +300,10 @@ class TestPluginE2E:
         path = result.get("artifact_path", "")
         assert path and "technical_report" in str(path)
         assert os.path.exists(path)
-        html = open(path, encoding="utf-8").read()
+        # with 关闭句柄：open(...).read() 留下的文件对象要等 GC 才回收，
+        # 触发 ResourceWarning（unclosed file）。
+        with open(path, encoding="utf-8") as _f:
+            html = _f.read()
         assert "技术分析" in html
         assert "JingniTrader" in html  # base 骨架导航
 
@@ -284,7 +331,8 @@ class TestTechnicalReportPlugin:
         )
         ctx.metadata["report_intent"] = "technical"
         ctx.update_artifact("DATA", data_path)
-        os.environ["QUANT_WORK_DIR"] = "./workspace"
+        # F17：QUANT_WORK_DIR 已由 isolated_work_dir fixture 隔离到 tmp_path，
+        # 此处不再裸写环境变量（裸写会泄漏到同会话后续用例，写脏真实 workspace）。
         return ctx
 
     def test_technical_report_registered(self):
@@ -306,9 +354,12 @@ class TestTechnicalReportPlugin:
         path = result.get("artifact_path", "")
         assert path and "technical_report" in str(path)
         assert os.path.exists(path)
-        html = open(path, encoding="utf-8").read()
+        # with 关闭句柄：open(...).read() 留下的文件对象要等 GC 才回收，
+        # 触发 ResourceWarning（unclosed file）。
+        with open(path, encoding="utf-8") as _f:
+            html = _f.read()
         assert "<!DOCTYPE html>" in html
-        assert "JingniTrader" in html       # base 骨架导航
+        assert "JingniTrader" in html  # base 骨架导航
         assert "技术指标" in html or "MACD" in html or "RSI" in html
 
     def test_fundamental_still_uses_builtin(self):
@@ -383,6 +434,7 @@ class TestPluginSelfContainment:
         仅检查代码（剔除注释与文档字符串），避免 docstring 中的说明文字误报。
         """
         import re
+
         # 去掉注释行与三引号文档字符串
         def _strip_comments(src):
             src = re.sub(r'"""[\s\S]*?"""', "", src)
@@ -393,12 +445,12 @@ class TestPluginSelfContainment:
         for pid in self._MIGRATED:
             render_path = os.path.join(PLUGINS_DIR, pid, "render.py")
             assert os.path.exists(render_path), f"{pid} 缺少 render.py"
-            src = open(render_path, "r", encoding="utf-8").read()
+            # with 关闭句柄，避免 ResourceWarning（unclosed file）。
+            with open(render_path, encoding="utf-8") as _f:
+                src = _f.read()
             code = _strip_comments(src)
             for pat in self._FORBIDDEN:
-                assert not re.search(pat, code), (
-                    f"{pid}/render.py 包含禁用依赖: {pat}"
-                )
+                assert not re.search(pat, code), f"{pid}/render.py 包含禁用依赖: {pat}"
 
     def test_trigger_mechanism_registered(self):
         """技术/基本面/归因/组合/执行插件可通过 find_by_trigger 命中。"""
@@ -450,9 +502,7 @@ class TestPluginSelfContainment:
             benchmark="000300.SH",
         )
         # 无 FACTOR 产物 → 不触发
-        assert "factor_analysis_report" not in [
-            x.id for x in registry.find_by_trigger(ctx)
-        ]
+        assert "factor_analysis_report" not in [x.id for x in registry.find_by_trigger(ctx)]
         # 有 FACTOR 产物 → 触发
         factor_path = _make_data_artifact()
         ctx.update_artifact("FACTOR", factor_path)
@@ -476,9 +526,7 @@ class TestPluginOutputFile:
 
         plugin = registry.get("backtest_report")
         assert plugin is not None
-        assert plugin.output_file == "report.html", (
-            "backtest_report 应声明 output_file=report.html"
-        )
+        assert plugin.output_file == "report.html", "backtest_report 应声明 output_file=report.html"
 
     def test_run_backtest_outputs_report_html(self):
         """run() 有 BACKTEST 产物时直接产出 report.html（含 metrics 元数据）。"""
@@ -498,7 +546,8 @@ class TestPluginOutputFile:
         )
         ctx.update_artifact("DATA", data_path)
         ctx.update_artifact("BACKTEST", data_path)
-        os.environ["QUANT_WORK_DIR"] = "./workspace"
+        # F17：QUANT_WORK_DIR 已由 isolated_work_dir fixture 隔离到 tmp_path，
+        # 此处不再裸写环境变量（裸写会泄漏到同会话后续用例，写脏真实 workspace）。
 
         mod = _load_engine()
         result = mod.run(ctx)
@@ -531,7 +580,8 @@ class TestPluginMultiAggregation:
         )
         ctx.update_artifact("DATA", data_path)
         ctx.metadata["report_template"] = "both"
-        os.environ["QUANT_WORK_DIR"] = "./workspace"
+        # F17：QUANT_WORK_DIR 已由 isolated_work_dir fixture 隔离到 tmp_path，
+        # 此处不再裸写环境变量（裸写会泄漏到同会话后续用例，写脏真实 workspace）。
         return ctx
 
     def test_find_by_trigger_matches_both_template_plugins(self):
@@ -560,17 +610,14 @@ class TestPluginMultiAggregation:
 
         meta = result.get("metadata", {})
         artifacts = meta.get("all_artifacts", [])
-        artifact_str = str(artifacts)
-        assert any("technical" in str(p) for p in artifacts), (
-            f"缺少技术面报告: {artifacts}"
-        )
-        assert any("fundamental" in str(p) for p in artifacts), (
-            f"缺少基本面报告: {artifacts}"
-        )
+        str(artifacts)
+        assert any("technical" in str(p) for p in artifacts), f"缺少技术面报告: {artifacts}"
+        assert any("fundamental" in str(p) for p in artifacts), f"缺少基本面报告: {artifacts}"
         # report_data.json 汇总
         rdp = meta.get("report_data_path")
         assert rdp and os.path.exists(rdp)
         import json as _json
+
         with open(rdp, encoding="utf-8") as f:
             rpt = _json.load(f)
         assert rpt.get("report_template") == "both"
@@ -614,7 +661,8 @@ class TestFallbackPlugin:
         # 仅提供 DATA（无 report_intent / report_template / BACKTEST），
         # 应落入兜底插件生成默认个股报告。
         ctx.update_artifact("DATA", data_path)
-        os.environ["QUANT_WORK_DIR"] = "./workspace"
+        # F17：QUANT_WORK_DIR 已由 isolated_work_dir fixture 隔离到 tmp_path，
+        # 此处不再裸写环境变量（裸写会泄漏到同会话后续用例，写脏真实 workspace）。
 
         result = mod.run(ctx)
         assert result.get("success") is True, result.get("error")

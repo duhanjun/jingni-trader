@@ -8,6 +8,7 @@
 不 mock sklearn/joblib/mlflow，使用轻量合成数据 + sklearn RandomForest（lightgbm 缺失时
 引擎自动降级）完成真实训练往返，确定性、无 cvxpy/alphalens 重型计算。
 """
+
 from __future__ import annotations
 
 import os
@@ -31,8 +32,7 @@ def _load_strategy_engine_module():
     与 test_run_contract.py 不同：本文件需要真实 sklearn/joblib 完成模型往返，
     因此不把 sklearn / joblib / mlflow 替换为 MagicMock。
     """
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -41,7 +41,8 @@ def _load_strategy_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
@@ -50,20 +51,32 @@ def _load_strategy_engine_module():
 
     # 撤销全局 conftest 对 sklearn/joblib 的 MagicMock 替换，使本文件能用真实 sklearn
     # 完成模型训练与 joblib 往返（否则 RandomForest 会是 MagicMock，joblib 无法 pickle）
-    for _real in ("sklearn", "sklearn.linear_model", "sklearn.ensemble",
-                  "sklearn.model_selection", "joblib", "mlflow",
-                  "lightgbm", "catboost", "talib", "pandas_ta"):
+    for _real in (
+        "sklearn",
+        "sklearn.linear_model",
+        "sklearn.ensemble",
+        "sklearn.model_selection",
+        "joblib",
+        "mlflow",
+        "lightgbm",
+        "catboost",
+        "talib",
+        "pandas_ta",
+    ):
         sys.modules.pop(_real, None)
 
-    # mlflow 懒加载守卫（与 test_ic_reuse.py 同源，OPEN-2026-0814-13 既有方案）：
-    # 上一步 pop 掉 mlflow 后重新 import，mlflow 3.x 的 `mlflow.store` 子模块
-    # 不会自动挂回顶层命名空间，导致 ModelEngine() 构造时的
+    # mlflow 懒加载守卫（与独立仓库 A 树 test_ic_reuse.py 同源，OPEN-2026-0814-13 既有方案）：
+    # 上面 pop 掉 mlflow 后，engine.py 重新 import mlflow 时，mlflow 3.x 的
+    # `mlflow.store` 子模块不会自动挂回顶层命名空间，导致 ModelEngine() 构造时
     # mlflow.set_experiment() → sqlalchemy_store 抛
     # `AttributeError: module 'mlflow' has no attribute 'store'`。
-    # 修复：显式 import 后手动挂回属性。
+    # 修复：在测试侧显式 import 后手动挂回属性，与 strategy-model-engine/engine.py
+    # 内的 mlflow 导入守卫形成双保险（引擎侧守卫只覆盖 engine.py 自身的导入路径）。
     try:
-        import mlflow as _mlflow
         import importlib as _importlib
+
+        import mlflow as _mlflow
+
         _importlib.import_module("mlflow.store")
         if not hasattr(_mlflow, "store"):
             _mlflow.store = sys.modules.get("mlflow.store")
@@ -93,12 +106,14 @@ def _synthetic_data(n_codes=3, n_dates=60, n_features=4, seed=0):
     rows = []
     for code in codes:
         for d in dates:
-            rows.append({
-                "code": code,
-                "date": d,
-                "close": 10.0 + rng.normal(0, 1),
-                **{f"f{i}": rng.normal(0, 1) for i in range(n_features)},
-            })
+            rows.append(
+                {
+                    "code": code,
+                    "date": d,
+                    "close": 10.0 + rng.normal(0, 1),
+                    **{f"f{i}": rng.normal(0, 1) for i in range(n_features)},
+                }
+            )
     factor_df = pd.DataFrame(rows)
     price_df = factor_df[["code", "date", "close"]].copy()
     feature_cols = [f"f{i}" for i in range(n_features)]
@@ -115,11 +130,13 @@ class TestStrategyModelCorePaths:
         captured = {}
 
         if strategy_mod.HAS_MLFLOW:
-            with mock.patch.object(strategy_mod.mlflow, "set_experiment",
-                                   side_effect=lambda name: captured.setdefault("name", name)):
+            with mock.patch.object(
+                strategy_mod.mlflow, "set_experiment", side_effect=lambda name: captured.setdefault("name", name)
+            ):
                 strategy_mod.ModelEngine()
-            assert captured.get("name") == strategy_mod.MLFLOW_EXPERIMENT_NAME, \
+            assert captured.get("name") == strategy_mod.MLFLOW_EXPERIMENT_NAME, (
                 f"实验命名应与配置一致，实际={captured.get('name')}"
+            )
         else:
             # mlflow 不可用时不抛错（降级 _NullContext），仅验证构造成功
             engine = strategy_mod.ModelEngine()
@@ -128,18 +145,16 @@ class TestStrategyModelCorePaths:
     def test_train_persists_model_to_disk(self, monkeypatch, tmp_path):
         """train() 须将模型落盘为 .pkl，路径非空且文件存在。"""
         monkeypatch.setenv("QUANT_MODEL_DIR", str(tmp_path))
-        # 强制 random_forest（OPEN-2026-0814-13 既有修复）：本文件撤销了 conftest
-        # 对 sklearn 的 MagicMock，默认 MODEL_TYPE=lightgbm 会走 lightgbm.sklearn，
-        # 其环境探测在「真实 sklearn + 已 pop 的 sys.modules」组合下抛
-        # LightGBMError；且 Windows 原生栈混合加载还可能触发 access violation。
-        # 本用例验证目标是 joblib 模型往返持久化，不是训练器选型。
+        # 强制 RandomForest：本测试验证 sklearn joblib 持久化往返（docstring 约定），
+        # 避免依赖 lightgbm 原生扩展（在 Windows 原生栈混合加载下会 access violation，
+        # 属 OPEN-2026-0814-13 原生 SDK 共存问题）。scripts.config 在 _load 时重新读取 env。
         monkeypatch.setenv("MODEL_TYPE", "random_forest")
 
         strategy_mod = _load_strategy_engine_module()
         engine = strategy_mod.ModelEngine()
 
         factor_df, price_df, feature_cols = _synthetic_data()
-        X, y, dates = engine.prepare_data(factor_df, price_df, feature_cols)
+        X, y, dates, _ = engine.prepare_data(factor_df, price_df, feature_cols)
 
         model, metrics, predictions, model_path = engine.train(X, y)
 
@@ -150,15 +165,15 @@ class TestStrategyModelCorePaths:
     def test_model_load_roundtrip(self, monkeypatch, tmp_path):
         """joblib.load(model_path) 重建模型，predict 与原模型一致（加载往返）。"""
         monkeypatch.setenv("QUANT_MODEL_DIR", str(tmp_path))
-        # 同 test_train_persists_model_to_disk：强制 random_forest 规避
-        # lightgbm.sklearn 在撤销 sklearn mock 后的 LightGBMError（详见上条注释）。
+        # 强制 RandomForest：对齐 docstring 的 sklearn joblib 往返验证意图，
+        # 规避 lightgbm 原生扩展在混合加载下的 access violation（OPEN-2026-0814-13）。
         monkeypatch.setenv("MODEL_TYPE", "random_forest")
 
         strategy_mod = _load_strategy_engine_module()
         engine = strategy_mod.ModelEngine()
 
         factor_df, price_df, feature_cols = _synthetic_data(seed=7)
-        X, y, dates = engine.prepare_data(factor_df, price_df, feature_cols)
+        X, y, dates, _ = engine.prepare_data(factor_df, price_df, feature_cols)
 
         model, _metrics, _preds, model_path = engine.train(X, y)
 
@@ -172,8 +187,7 @@ class TestStrategyModelCorePaths:
         reload_pred = list(reloaded.predict(X_test))
 
         # 浮点预测用容差比较（RandomForest 重加载后数值微小漂移）
-        assert np.allclose(reload_pred, orig_pred, rtol=1e-9, atol=1e-9), \
-            "加载往返后 predict 不一致"
+        assert np.allclose(reload_pred, orig_pred, rtol=1e-9, atol=1e-9), "加载往返后 predict 不一致"
 
 
 if __name__ == "__main__":

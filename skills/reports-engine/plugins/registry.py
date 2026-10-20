@@ -1,13 +1,13 @@
-# -*- coding: utf-8 -*-
 """报告插件注册表。
 
 定义 ReportPlugin 数据结构与插件注册表（REGISTRY），供引擎路由使用。
 """
+
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List
 
 logger = logging.getLogger("reports-engine.plugins.registry")
 
@@ -54,7 +54,7 @@ class ReportPlugin:
     fallback: bool = False  # 是否为兜底插件
     data_contract: Dict[str, Any] = field(default_factory=dict)
     portal: Dict[str, Any] = field(default_factory=lambda: {"enabled": True, "display_order": 99})
-    render: Optional[RenderFunc] = None
+    render: RenderFunc | None = None
     base_dir: str = ""
 
     # ── 触发匹配 ──────────────────────────────────────────────
@@ -74,11 +74,7 @@ class ReportPlugin:
             # 无显式 trigger，默认仅在"模板化个股分析"场景兜底触发
             return False
 
-        for rule in self.triggers:
-            if self._match_rule(rule, ctx):
-                return True
-
-        return False
+        return any(self._match_rule(rule, ctx) for rule in self.triggers)
 
     def _match_rule(self, rule: Dict[str, Any], ctx) -> bool:
         if "field" in rule:
@@ -101,7 +97,7 @@ class ReportPlugin:
         return False
 
     @staticmethod
-    def _get_meta_field(ctx, field: str) -> Optional[Any]:
+    def _get_meta_field(ctx, field: str) -> Any | None:
         if not hasattr(ctx, "metadata") or not ctx.metadata:
             return None
         if field in ctx.metadata:
@@ -139,7 +135,7 @@ def unregister(plugin_id: str) -> bool:
     return REGISTRY.pop(plugin_id, None) is not None
 
 
-def get(plugin_id: str) -> Optional[ReportPlugin]:
+def get(plugin_id: str) -> ReportPlugin | None:
     return REGISTRY.get(plugin_id)
 
 
@@ -154,16 +150,13 @@ def find_by_trigger(ctx) -> List[ReportPlugin]:
     return matched
 
 
-def find_fallback() -> Optional[ReportPlugin]:
+def find_fallback() -> ReportPlugin | None:
     """返回启用的兜底插件。
 
     兜底插件声明 ``fallback: true`` 且无显式 trigger（仅作兜底语义）。
     多个兜底插件并存时取 portal.display_order 最小者（文档约定仅声明一个）。
     """
-    candidates = [
-        p for p in REGISTRY.values()
-        if p.enabled and p.fallback and not p.triggers
-    ]
+    candidates = [p for p in REGISTRY.values() if p.enabled and p.fallback and not p.triggers]
     if not candidates:
         return None
     candidates.sort(key=lambda p: p.portal.get("display_order", 99))

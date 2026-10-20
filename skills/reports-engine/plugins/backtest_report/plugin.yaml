@@ -13,14 +13,21 @@ report_type: backtest
 output_file: report.html
 
 # 触发条件：存在 BACKTEST 产物即触发（走通用 find_by_trigger 匹配）。
-# 显式 report_template 请求（技术/基本面）优先级高于回测，
-# 由引擎 _run_plugin_auto 在匹配时过滤处理，避免误路由到回测报告。
+# 回测产物优先级高于显式 report_template 请求（技术/基本面）：
+# 引擎 _run_plugin_auto 在有 BACKTEST 产物时优先命中本回测报告插件，
+# report_template 仅在无 BACKTEST 产物时生效（见 reports-engine/engine.py _run_plugin_auto）。
 trigger:
   - { artifact: BACKTEST }
 
 # 所需产物：回测产物
 requires:
   - BACKTEST
+# ⚠️ REQ-2026-1014-B（2026-10-14）：模型特征重要性章节**不进 requires**——
+# requires 是触发语义（registry.py find_by_trigger：声明的产物缺失则插件不
+# 命中），加 MODEL 会让回测报告在无模型场景（复盘路径 DATA→FACTOR→PORTFOLIO
+# →EXECUTION→REPORT）静默失活退到 fallback。数据依赖由 render.py 的
+# _render_feature_importance_section 自行 ctx.get_artifact("MODEL") 容错获取，
+# 缺失时章节隐藏、主报告不受影响。
 
 # 数据契约
 data_contract:

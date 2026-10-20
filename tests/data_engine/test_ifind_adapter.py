@@ -350,14 +350,20 @@ class TestIfindAdapterKlineRealtime:
         return {
             "errorcode": 0,
             "errmsg": "Success!",
-            "tables": [{
-                "thscode": symbol,
-                "time": dates,
-                "table": {
-                    "open": [10.0] * 5, "high": [11.0] * 5, "low": [9.0] * 5,
-                    "close": [10.5] * 5, "volume": [1000] * 5, "amount": [2000] * 5,
-                },
-            }],
+            "tables": [
+                {
+                    "thscode": symbol,
+                    "time": dates,
+                    "table": {
+                        "open": [10.0] * 5,
+                        "high": [11.0] * 5,
+                        "low": [9.0] * 5,
+                        "close": [10.5] * 5,
+                        "volume": [1000] * 5,
+                        "amount": [2000] * 5,
+                    },
+                }
+            ],
         }
 
     def test_get_kline_calls_history_quotes(self, monkeypatch):
@@ -452,10 +458,16 @@ class TestIfindAdapterKlineRealtime:
         fake_hist = sys.modules["iFinDPy"].THS_HistoryQuotes
 
         cases = [
-            ("day", "D"), ("week", "W"), ("month", "M"),
-            ("season", "Q"), ("year", "Y"),
-            ("daily", "D"), ("weekly", "W"), ("monthly", "M"),
-            ("seasonal", "Q"), ("yearly", "Y"),
+            ("day", "D"),
+            ("week", "W"),
+            ("month", "M"),
+            ("season", "Q"),
+            ("year", "Y"),
+            ("daily", "D"),
+            ("weekly", "W"),
+            ("monthly", "M"),
+            ("seasonal", "Q"),
+            ("yearly", "Y"),
         ]
         for period, expected_code in cases:
             fake_hist.return_value = self._fake_hist_dict("600000.SH")
@@ -525,11 +537,12 @@ class TestIfindAdapterKlineRealtime:
         fake_rt = sys.modules["iFinDPy"].THS_RealtimeQuotes
         fake_rt.return_value = {
             "errorcode": 0,
-            "tables": [{
-                "thscode": "600000.SH",
-                "table": {"open": [10.0], "high": [11.0], "low": [9.0],
-                          "volume": [1000], "amount": [2000]},
-            }],
+            "tables": [
+                {
+                    "thscode": "600000.SH",
+                    "table": {"open": [10.0], "high": [11.0], "low": [9.0], "volume": [1000], "amount": [2000]},
+                }
+            ],
         }
         _rt_parsed = _make_hq_result("600000.SH").data.copy()
         _rt_parsed["date"] = pd.to_datetime(_rt_parsed["time"])

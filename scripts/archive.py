@@ -7,17 +7,58 @@ P1-3 增强：
 - record_stage_latency 记录每个阶段耗时（供 run_manifest 使用）
 - write_run_manifest 在 run 结束时落盘 run_manifest.json
 """
+
+from __future__ import annotations
+
 import os
 import json
 import logging
 import shutil
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 # P1-3: artifact_store 提供 sha256 计算与 run_manifest 生成
 # 延迟 import 避免循环依赖（archive 被 engine 引用，artifact_store 不引用 engine）
 logger = logging.getLogger("archive")
+
+
+def _read_skill_version() -> str:
+    """读取 jingni-trader SKILL.md frontmatter 的 metadata.jingni.version（技能版本权威源）。
+
+    读不到时返回空串（向后兼容：不抛异常、不阻断归档/主流程）。
+    本仓未设 config.py VERSION 常量，故版本权威源为 SKILL.md frontmatter。
+    """
+    skill_md = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SKILL.md")
+    try:
+        with open(skill_md, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    if not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    if end == -1:
+        return ""
+    fm = text[3:end]
+    in_jingni = False
+    for line in fm.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("jingni:"):
+            in_jingni = True
+            continue
+        if in_jingni:
+            # jingni 块下的字段缩进 4 空格；遇到同级（2 空格）或更浅行即退出
+            if not line.startswith("    "):
+                in_jingni = False
+                continue
+            if stripped.startswith("version:"):
+                return stripped.split("version:", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+# 模块级常量：技能版本（运行产物版本戳的唯一权威源，读自 SKILL.md frontmatter）。
+SKILL_VERSION = _read_skill_version()
 
 
 STAGE_NAMES = {
@@ -41,7 +82,7 @@ class RunArchiver:
         self.step_results: Dict[str, dict] = {}
         # P1-3: 阶段耗时与产物 sha256 记录（供 write_run_manifest 使用）
         self._stage_timings: Dict[str, Dict[str, Any]] = {}
-        self._run_started_at: Optional[str] = None
+        self._run_started_at: str | None = None
         self._run_task_id: str = ""
 
     def create_run(self, task_id: str) -> str:
@@ -56,7 +97,7 @@ class RunArchiver:
 
     def create_step_dir(self, step_num: int, stage: str) -> str:
         """创建步骤子文件夹"""
-        stage_name = STAGE_NAMES.get(stage, stage)
+        STAGE_NAMES.get(stage, stage)
         dir_name = f"step_{step_num}_{stage}"
         step_dir = os.path.join(self.run_dir, dir_name)
         os.makedirs(step_dir, exist_ok=True)
@@ -82,7 +123,7 @@ class RunArchiver:
         self,
         stage: str,
         artifact_path: str,
-        inputs: Optional[List[str]] = None,
+        inputs: List[str] | None = None,
     ):
         """复制产物到归档目录，并生成 sidecar manifest（P1-3.5）。
 
@@ -119,7 +160,7 @@ class RunArchiver:
     def _write_sidecar_manifest(
         self,
         artifact_path: str,
-        inputs: Optional[List[str]] = None,
+        inputs: List[str] | None = None,
     ) -> None:
         """P1-3.5: 为已复制的产物生成 sidecar manifest。
 
@@ -131,6 +172,7 @@ class RunArchiver:
         except ImportError:
             # 跨 skill 加载场景下 scripts 包可能指向子 skill，延迟到运行时再 import
             import importlib.util as _ilu
+
             spec = _ilu.spec_from_file_location(
                 "_artifact_store_tmp",
                 os.path.join(os.path.dirname(__file__), "artifact_store.py"),
@@ -157,10 +199,12 @@ class RunArchiver:
                     inp_sha = compute_sha256(inp)
                 except Exception:
                     inp_sha = ""
-                inputs_manifest.append({
-                    "name": os.path.basename(inp),
-                    "sha256": inp_sha,
-                })
+                inputs_manifest.append(
+                    {
+                        "name": os.path.basename(inp),
+                        "sha256": inp_sha,
+                    }
+                )
 
         manifest = {
             "name": os.path.basename(artifact_path),
@@ -178,7 +222,7 @@ class RunArchiver:
 
     def write_run_manifest(
         self,
-        inputs_sha256: Optional[Dict[str, str]] = None,
+        inputs_sha256: Dict[str, str] | None = None,
     ) -> str:
         """P1-3.6: 在 run 结束时落盘 run_manifest.json。
 
@@ -199,6 +243,7 @@ class RunArchiver:
             from scripts.artifact_store import generate_run_manifest, compute_sha256
         except ImportError:
             import importlib.util as _ilu
+
             spec = _ilu.spec_from_file_location(
                 "_artifact_store_tmp",
                 os.path.join(os.path.dirname(__file__), "artifact_store.py"),
@@ -236,12 +281,14 @@ class RunArchiver:
                         sha = ""
                     artifacts_record.append({"name": fname, "sha256": sha})
 
-            stages_record.append({
-                "name": stage,
-                "status": status,
-                "latency_sec": latency,
-                "artifacts": artifacts_record,
-            })
+            stages_record.append(
+                {
+                    "name": stage,
+                    "status": status,
+                    "latency_sec": latency,
+                    "artifacts": artifacts_record,
+                }
+            )
 
         end_at = datetime.now().isoformat()
         manifest_path = generate_run_manifest(
@@ -252,6 +299,16 @@ class RunArchiver:
             stages=stages_record,
             inputs_sha256=inputs_sha256,
         )
+        # 运行产物版本戳（OPEN-2026-1008-08①）：run_manifest.json 顶层写入 skill_version。
+        # 向后兼容：旧产物无该键不影响下游；读不到版本时 SKILL_VERSION 为空串（不阻断）。
+        try:
+            with open(manifest_path, encoding="utf-8") as _f:
+                _m = json.load(_f)
+            _m["skill_version"] = SKILL_VERSION
+            with open(manifest_path, "w", encoding="utf-8") as _f:
+                json.dump(_m, _f, ensure_ascii=False, indent=2)
+        except (OSError, ValueError):
+            pass
         return manifest_path
 
     def record_step_result(self, stage: str, result: dict):
@@ -270,17 +327,20 @@ class RunArchiver:
         lines = [
             f"# Step {step_num}: {stage_name} ({stage})",
             "",
+            f"**Skill 版本**: {SKILL_VERSION}",
             f"**执行时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"**执行状态**: {'成功' if result.get('success') else '失败'}",
             "",
         ]
 
         if result.get("success"):
-            lines.extend([
-                "## 产物",
-                f"- 路径: `{result.get('artifact_path', 'N/A')}`",
-                "",
-            ])
+            lines.extend(
+                [
+                    "## 产物",
+                    f"- 路径: `{result.get('artifact_path', 'N/A')}`",
+                    "",
+                ]
+            )
 
             metadata = result.get("metadata", {})
             if metadata:
@@ -290,21 +350,32 @@ class RunArchiver:
                     lines.append(f"- **{key}**: {value}")
                 lines.append("")
         else:
-            lines.extend([
-                "## 错误信息",
-                f"```",
-                result.get("error", "未知错误"),
-                f"```",
-                "",
-            ])
+            lines.extend(
+                [
+                    "## 错误信息",
+                    "```",
+                    result.get("error", "未知错误"),
+                    "```",
+                    "",
+                ]
+            )
 
         summary_path = os.path.join(step_dir, "summary.md")
+        # F-2 防御：异常路径下 step_dir 可能未创建（阶段在中途失败）→ 先 makedirs 再写，
+        # 避免 FileNotFoundError 崩管线
+        os.makedirs(step_dir, exist_ok=True)
         with open(summary_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines))
 
-    def write_pipeline_summary(self, completed: List[str], failed: List[str],
-                                target_stages: List[str], user_intent: str,
-                                task_id: str, errors: List[str]):
+    def write_pipeline_summary(
+        self,
+        completed: List[str],
+        failed: List[str],
+        target_stages: List[str],
+        user_intent: str,
+        task_id: str,
+        errors: List[str],
+    ):
         """写入全流程汇总报告"""
         if not self.run_dir:
             return
@@ -312,6 +383,7 @@ class RunArchiver:
         lines = [
             "# 运行全流程汇总报告",
             "",
+            f"**Skill 版本**: {SKILL_VERSION}",
             f"**任务ID**: {task_id}",
             f"**运行时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"**用户意图**: {user_intent}",
@@ -331,7 +403,7 @@ class RunArchiver:
                 stage_name = STAGE_NAMES.get(stage, stage)
                 result = self.step_results.get(stage, {})
                 lines.append(f"### Step {i}: {stage_name} ({stage})")
-                lines.append(f"- 状态: 成功")
+                lines.append("- 状态: 成功")
                 lines.append(f"- 产物: `{result.get('artifact_path', 'N/A')}`")
                 lines.append("")
                 step_dir = self.step_dirs.get(stage, "")
@@ -346,7 +418,7 @@ class RunArchiver:
                 stage_name = STAGE_NAMES.get(stage, stage)
                 result = self.step_results.get(stage, {})
                 lines.append(f"### Step {i}: {stage_name} ({stage})")
-                lines.append(f"- 状态: 失败")
+                lines.append("- 状态: 失败")
                 lines.append(f"- 错误: {result.get('error', '未知错误')}")
                 lines.append("")
 
@@ -357,14 +429,16 @@ class RunArchiver:
                 lines.append(f"- {error}")
             lines.append("")
 
-        lines.extend([
-            "## 归档目录结构",
-            "",
-            "```",
-            f"{os.path.basename(self.run_dir)}/",
-            f"├── pipeline_summary.md  (当前文件)",
-            "",
-        ])
+        lines.extend(
+            [
+                "## 归档目录结构",
+                "",
+                "```",
+                f"{os.path.basename(self.run_dir)}/",
+                "├── pipeline_summary.md  (当前文件)",
+                "",
+            ]
+        )
 
         for i, target in enumerate(target_stages, 1):
             step_dir_name = f"step_{i}_{target}"
@@ -372,8 +446,8 @@ class RunArchiver:
             status = "✓" if result.get("success") else "✗"
             stage_name = STAGE_NAMES.get(target, target)
             lines.append(f"├── {step_dir_name}/  {status} {stage_name}")
-            lines.append(f"│   └── summary.md")
-            lines.append(f"│   └── artifacts/")
+            lines.append("│   └── summary.md")
+            lines.append("│   └── artifacts/")
             lines.append("")
 
         lines.append("```")

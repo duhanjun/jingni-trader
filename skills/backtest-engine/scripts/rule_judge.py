@@ -22,10 +22,13 @@
 - QUANT_RULE_JUDGE_TRADES_MIN（默认 50，严格档 100）
 - QUANT_RULE_JUDGE_SEG_IR_STD_MAX（默认 0.5，严格档 0.5）
 """
+
+from __future__ import annotations
+
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal
 
 import numpy as np
 import pandas as pd
@@ -36,6 +39,7 @@ logger = logging.getLogger("rule-judge")
 # ============================================================================
 # 判定结果
 # ============================================================================
+
 
 @dataclass
 class Verdict:
@@ -49,6 +53,7 @@ class Verdict:
                        {"segment_count": int, "segment_sharpes": List[float], "seg_ir_std": float}
         skipped_gates: 跳过的门清单（如段数 < 2 时第 5 门跳过）
     """
+
     recommended_state: Literal["candidate", "rejected"]
     passed_gates: List[str] = field(default_factory=list)
     failed_gates: List[str] = field(default_factory=list)
@@ -68,6 +73,7 @@ class Verdict:
 # ============================================================================
 # RuleJudge
 # ============================================================================
+
 
 class RuleJudge:
     """回测结果五硬门评审（PRD P0-3.1）。
@@ -104,7 +110,7 @@ class RuleJudge:
         "seg_ir_std_max": 0.5,
     }
 
-    def __init__(self, config: Optional[Dict] = None):
+    def __init__(self, config: Dict | None = None):
         """构造函数。
 
         参数：
@@ -113,16 +119,13 @@ class RuleJudge:
                 未提供的 key 走环境变量，环境变量未设置走默认放宽档
         """
         config = config or {}
-        self.sharpe_min = float(config.get("sharpe_min") or os.environ.get(
-            "QUANT_RULE_JUDGE_SHARPE_MIN", "0.8"))
-        self.calmar_min = float(config.get("calmar_min") or os.environ.get(
-            "QUANT_RULE_JUDGE_CALMAR_MIN", "0.5"))
-        self.mdd_max = float(config.get("mdd_max") or os.environ.get(
-            "QUANT_RULE_JUDGE_MDD_MAX", "0.35"))
-        self.trades_min = int(config.get("trades_min") or os.environ.get(
-            "QUANT_RULE_JUDGE_TRADES_MIN", "50"))
-        self.seg_ir_std_max = float(config.get("seg_ir_std_max") or os.environ.get(
-            "QUANT_RULE_JUDGE_SEG_IR_STD_MAX", "0.5"))
+        self.sharpe_min = float(config.get("sharpe_min") or os.environ.get("QUANT_RULE_JUDGE_SHARPE_MIN", "0.8"))
+        self.calmar_min = float(config.get("calmar_min") or os.environ.get("QUANT_RULE_JUDGE_CALMAR_MIN", "0.5"))
+        self.mdd_max = float(config.get("mdd_max") or os.environ.get("QUANT_RULE_JUDGE_MDD_MAX", "0.35"))
+        self.trades_min = int(config.get("trades_min") or os.environ.get("QUANT_RULE_JUDGE_TRADES_MIN", "50"))
+        self.seg_ir_std_max = float(
+            config.get("seg_ir_std_max") or os.environ.get("QUANT_RULE_JUDGE_SEG_IR_STD_MAX", "0.5")
+        )
 
     # ------------------------------------------------------------------------
     # 分段一致性算法（P0-3.3）
@@ -242,9 +245,7 @@ class RuleJudge:
         seg_stats = self._compute_segment_stats(equity_curve)
         if seg_stats["segment_count"] < 2:
             skipped.append(self.GATE_SEG_IR_STD)
-            logger.warning(
-                f"分段一致性跳过：段数 {seg_stats['segment_count']} < 2（不阻塞）"
-            )
+            logger.warning(f"分段一致性跳过：段数 {seg_stats['segment_count']} < 2（不阻塞）")
         else:
             if seg_stats["seg_ir_std"] <= self.seg_ir_std_max:
                 passed.append(self.GATE_SEG_IR_STD)

@@ -1,45 +1,49 @@
 ---
 name: backtest-engine
-version: 1.1.0
 description: A股策略回测引擎。原生 pandas/numpy 实现，内置 T+1 交割、涨跌停板、停牌处理、A股真实费用模型（佣金/印花税/过户费双侧），自动计算年化收益、夏普比率、最大回撤、胜率等关键指标，生成回测报告和可视化图表。支持基准对比（alpha/beta/excess_return）与成本分离（gross/net return）。
-author: quant-team
 license: MIT
-tags:
-  - quant-trading
-  - A股
-  - backtest-engine
-  - T+1
-  - 涨跌停
-dependencies:
-  - quantstats
-  - pandas>=2.0.0
-  - numpy>=1.24.0
-  - matplotlib>=3.7.0
-  - plotly>=5.15.0
-environment_variables:
-  - name: QUANT_WORK_DIR
-    description: 工作目录根路径
-    required: false
-    default: "./workspace"
-  - name: BENCHMARK
-    description: 基准指数
-    required: false
-    default: "000300.SH"
-  - name: INIT_CAPITAL
-    description: 初始资金
-    required: false
-    default: "1000000.0"
-language: python
-python_version: "3.9+"
-entry_point: engine.py
-trigger_keywords:
-  - 回测
-  - 回测引擎
-  - T+1
-  - 涨跌停
-  - 绩效
-  - 夏普比率
-  - 最大回撤
+metadata:
+  standard: anthropic-claude-skill
+  jingni:
+    version: "1.1.0"
+    category: 技术
+    author: quant-team
+    created: "2026-08-17"
+    tags:
+      - quant-trading
+      - A股
+      - backtest-engine
+      - T+1
+      - 涨跌停
+    maturity: stable
+    pip_dependencies:
+      - pandas>=2.0.0
+      - numpy>=1.24.0
+    runtime:
+      language: python
+      python_version: "3.9+"
+      entry_point: engine.py
+      environment_variables:
+        - name: QUANT_WORK_DIR
+          description: 工作目录根路径
+          required: false
+          default: "./workspace"
+        - name: BENCHMARK
+          description: 基准指数
+          required: false
+          default: "000300.SH"
+        - name: INIT_CAPITAL
+          description: 初始资金
+          required: false
+          default: "1000000.0"
+      trigger_keywords:
+        - 回测
+        - 回测引擎
+        - T+1
+        - 涨跌停
+        - 绩效
+        - 夏普比率
+        - 最大回撤
 ---
 
 # backtest-engine

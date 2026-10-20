@@ -31,6 +31,7 @@ execution 代码缺失而 ImportError。故权威实现必须落在 portfolio �
 
 对外接口保持不变：`from ...quant_circuit_breaker import CircuitBreakerV2`。
 """
+
 from __future__ import annotations
 
 import importlib.util as _ilu
@@ -51,14 +52,12 @@ def _load_circuit_breaker_v2():
     # 直接 dirname 链会错位。先用 __file__ 自身做锚点稳健解析：
     #   统一先取 abspath，再逐级剥离，并校验末尾落在 skills/<name>/scripts 结构。
     _here = _os.path.abspath(__file__)
-    _opt_dir_self = _os.path.dirname(_here)                 # .../scripts/optimizations
-    _scripts_dir = _os.path.dirname(_opt_dir_self)          # .../scripts
-    _engine_dir = _os.path.dirname(_scripts_dir)            # .../execution-monitor-engine
-    _skill_root = _os.path.dirname(_engine_dir)             # <root>/skills
-    _root = _os.path.dirname(_skill_root)                   # <root>
-    _opt_dir = _os.path.join(
-        _root, "skills", "portfolio-risk-engine", "scripts", "optimizations"
-    )
+    _opt_dir_self = _os.path.dirname(_here)  # .../scripts/optimizations
+    _scripts_dir = _os.path.dirname(_opt_dir_self)  # .../scripts
+    _engine_dir = _os.path.dirname(_scripts_dir)  # .../execution-monitor-engine
+    _skill_root = _os.path.dirname(_engine_dir)  # <root>/skills
+    _root = _os.path.dirname(_skill_root)  # <root>
+    _opt_dir = _os.path.join(_root, "skills", "portfolio-risk-engine", "scripts", "optimizations")
     _init_path = _os.path.join(_opt_dir, "__init__.py")
     _cb_path = _os.path.join(_opt_dir, "circuit_breaker_v2.py")
 
@@ -70,9 +69,7 @@ def _load_circuit_breaker_v2():
 
     _pkg_name = "pre_optimizations_circuit_breaker"
     if _pkg_name not in _sys.modules:
-        _init_spec = _ilu.spec_from_file_location(
-            _pkg_name, _init_path, submodule_search_locations=[_opt_dir]
-        )
+        _init_spec = _ilu.spec_from_file_location(_pkg_name, _init_path, submodule_search_locations=[_opt_dir])
         _pkg = _ilu.module_from_spec(_init_spec)
         _sys.modules[_pkg_name] = _pkg
         _init_spec.loader.exec_module(_pkg)
@@ -84,7 +81,7 @@ def _load_circuit_breaker_v2():
         _sys.modules[_mod_name] = _mod
         _spec.loader.exec_module(_mod)
 
-    return getattr(_sys.modules[_mod_name], "CircuitBreakerV2")
+    return _sys.modules[_mod_name].CircuitBreakerV2
 
 
 CircuitBreakerV2 = _load_circuit_breaker_v2()

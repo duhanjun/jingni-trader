@@ -6,7 +6,7 @@
 
 | 变量名 | 描述 | 必需 | 默认值 |
 |--------|------|------|--------|
-| MODEL_TYPE | 模型类型 | 否 | "lightgbm" |
+| MODEL_TYPE | 模型类型（lightgbm / catboost / xgboost / mlp / logistic_regression / random_forest）；xgboost 未安装自动降级 random_forest，mlp 为 sklearn 自带零额外依赖 | 否 | "lightgbm" |
 | MODEL_DIR | 模型存储目录 | 否 | "./workspace/models" |
 | LABEL_TYPE | 标签类型 | 否 | "regression" |
 
@@ -52,6 +52,8 @@ MLFLOW_EXPERIMENT_NAME = os.getenv("MLFLOW_EXPERIMENT_NAME", "a-share-strategy")
 |------|------|
 | lightgbm | LightGBM 梯度提升 |
 | catboost | CatBoost |
+| xgboost | XGBoost 梯度提升（未安装自动降级 random_forest） |
+| mlp | sklearn 多层感知机（零额外依赖） |
 | logistic_regression | 逻辑回归 |
 | random_forest | 随机森林 |
 

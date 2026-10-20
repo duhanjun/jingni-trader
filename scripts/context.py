@@ -9,11 +9,11 @@ P1-4.4 改造要点：
 - extra="ignore"（向后兼容，允许旧代码传递多余字段不报错）
 - 现有调用代码（ctx.update_artifact、ctx.get_artifact）零改动
 """
+
 from __future__ import annotations
 
 import json
-from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -49,7 +49,7 @@ class Context(BaseModel):
     external_data: Dict[str, Any] = Field(default_factory=dict)
 
     # data-engine 专用参数：用户通过对话指定的数据源优先级链
-    data_sources: Optional[List[str]] = None
+    data_sources: List[str] | None = None
 
     # 运行归档目录
     run_dir: str = ""
@@ -67,7 +67,7 @@ class Context(BaseModel):
         """记录阶段产物路径"""
         self.artifacts[stage] = path
 
-    def get_artifact(self, stage: str) -> Optional[str]:
+    def get_artifact(self, stage: str) -> str | None:
         """获取阶段产物路径"""
         return self.artifacts.get(stage)
 
@@ -84,13 +84,13 @@ class Context(BaseModel):
         return json.dumps(self.to_dict(), ensure_ascii=False, indent=2, default=str)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Context":
+    def from_dict(cls, data: dict) -> Context:
         """从字典构建 Context（过滤未知字段，向后兼容）"""
         known = set(cls.model_fields.keys())
         filtered = {k: v for k, v in data.items() if k in known}
         return cls.model_validate(filtered)
 
     @classmethod
-    def from_json(cls, json_str: str) -> "Context":
+    def from_json(cls, json_str: str) -> Context:
         """从 JSON 字符串构建 Context"""
         return cls.from_dict(json.loads(json_str))

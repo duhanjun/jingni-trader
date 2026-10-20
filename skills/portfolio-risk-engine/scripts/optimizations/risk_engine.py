@@ -19,21 +19,25 @@ jigni-trader 现状:
   4. 健壮性: NaN/Inf 防护 / 数据新鲜度检查
   5. 决策记录: 详细解释每条规则被触发的原因, 便于审计
 """
+
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
 
 try:
     from scripts.config import (
-        MAX_DAILY_LOSS_RATIO, MAX_SINGLE_STOCK_WEIGHT,
-        A_SHARE_COMMISSION_RATE, A_SHARE_MIN_LOT,
+        MAX_DAILY_LOSS_RATIO,
+        MAX_SINGLE_STOCK_WEIGHT,
+        A_SHARE_COMMISSION_RATE,
+        A_SHARE_MIN_LOT,
     )
 except Exception:
     # 当以独立模块运行时 (非 jingni-trader 根目录)
@@ -54,6 +58,7 @@ class RiskLevel(str, Enum):
 @dataclass
 class RiskDecision:
     """单条风控决策"""
+
     rule: str
     level: RiskLevel
     passed: bool
@@ -64,6 +69,7 @@ class RiskDecision:
 @dataclass
 class RiskReport:
     """总风控报告"""
+
     decisions: List[RiskDecision] = field(default_factory=list)
     n_blocked: int = 0
     n_warn: int = 0
@@ -96,10 +102,11 @@ class RiskReport:
 # 1. 单笔订单检查
 # ============================================================================
 
+
 def check_single_order(
     order: Dict[str, Any],
     portfolio_value: float,
-    holdings: Optional[Dict[str, float]] = None,
+    holdings: Dict[str, float] | None = None,
     max_weight: float = MAX_SINGLE_STOCK_WEIGHT,
     max_order_ratio: float = 0.02,
     price_limit_buffer: float = 0.0,
@@ -164,7 +171,7 @@ def check_single_order(
             rule="single_order.amount_ratio",
             level=RiskLevel.BLOCK,
             passed=False,
-            detail=f"单笔金额 {amount/portfolio_value:.2%} 超过上限 {max_order_ratio:.2%}",
+            detail=f"单笔金额 {amount / portfolio_value:.2%} 超过上限 {max_order_ratio:.2%}",
         )
 
     # 5. 单票最大权重 (买入后) - 仅在 amount_ratio 通过后才检查
@@ -209,10 +216,11 @@ def check_single_order(
 # 2. 组合层检查
 # ============================================================================
 
+
 def check_portfolio(
     weights: pd.Series,
-    target_weights: Optional[pd.Series] = None,
-    industry_map: Optional[Dict[str, str]] = None,
+    target_weights: pd.Series | None = None,
+    industry_map: Dict[str, str] | None = None,
     max_leverage: float = 1.0,
     max_industry_concentration: float = 0.30,
     cash_buffer: float = 0.05,
@@ -228,60 +236,72 @@ def check_portfolio(
     # 1. 杠杆检查
     gross = float(weights.abs().sum())
     if gross > max_leverage + 1e-6:
-        decisions.append(RiskDecision(
-            rule="portfolio.leverage",
-            level=RiskLevel.BLOCK,
-            passed=False,
-            detail=f"组合总敞口 {gross:.2%} 超过 {max_leverage:.2%}",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="portfolio.leverage",
+                level=RiskLevel.BLOCK,
+                passed=False,
+                detail=f"组合总敞口 {gross:.2%} 超过 {max_leverage:.2%}",
+            )
+        )
 
     # 2. 现金留存
     cash = 1.0 - float(weights.sum())
     if cash < -1e-6:
-        decisions.append(RiskDecision(
-            rule="portfolio.cash_negative",
-            level=RiskLevel.BLOCK,
-            passed=False,
-            detail=f"现金为负: {cash:.2%} (权重合计超过 100%)",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="portfolio.cash_negative",
+                level=RiskLevel.BLOCK,
+                passed=False,
+                detail=f"现金为负: {cash:.2%} (权重合计超过 100%)",
+            )
+        )
     if cash < cash_buffer:
-        decisions.append(RiskDecision(
-            rule="portfolio.cash_buffer",
-            level=RiskLevel.WARN,
-            passed=False,
-            detail=f"现金留存 {cash:.2%} 低于缓冲 {cash_buffer:.2%}",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="portfolio.cash_buffer",
+                level=RiskLevel.WARN,
+                passed=False,
+                detail=f"现金留存 {cash:.2%} 低于缓冲 {cash_buffer:.2%}",
+            )
+        )
 
     # 3. 行业集中度
     if industry_map is not None and len(industry_map) > 0:
         ind_exp = weights.groupby(industry_map).sum()
         max_ind = float(ind_exp.max())
         if max_ind > max_industry_concentration:
-            decisions.append(RiskDecision(
-                rule="portfolio.industry_concentration",
-                level=RiskLevel.BLOCK,
-                passed=False,
-                detail=f"最大行业暴露 {max_ind:.2%} 超过 {max_industry_concentration:.2%}",
-            ))
+            decisions.append(
+                RiskDecision(
+                    rule="portfolio.industry_concentration",
+                    level=RiskLevel.BLOCK,
+                    passed=False,
+                    detail=f"最大行业暴露 {max_ind:.2%} 超过 {max_industry_concentration:.2%}",
+                )
+            )
 
     # 4. 换手率检查
     if target_weights is not None:
         delta = (target_weights.fillna(0.0) - weights).abs().sum() / 2
         if delta > 0.5:
-            decisions.append(RiskDecision(
-                rule="portfolio.turnover",
-                level=RiskLevel.WARN,
-                passed=False,
-                detail=f"调仓换手率 {delta:.2%} 超过 50%",
-            ))
+            decisions.append(
+                RiskDecision(
+                    rule="portfolio.turnover",
+                    level=RiskLevel.WARN,
+                    passed=False,
+                    detail=f"调仓换手率 {delta:.2%} 超过 50%",
+                )
+            )
 
     if not decisions:
-        decisions.append(RiskDecision(
-            rule="portfolio.passed",
-            level=RiskLevel.INFO,
-            passed=True,
-            detail=f"组合检查通过: gross={gross:.2%}, cash={cash:.2%}",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="portfolio.passed",
+                level=RiskLevel.INFO,
+                passed=True,
+                detail=f"组合检查通过: gross={gross:.2%}, cash={cash:.2%}",
+            )
+        )
 
     return decisions
 
@@ -290,10 +310,13 @@ def check_portfolio(
 # 3. 时序熔断
 # ============================================================================
 
-def check_daily_loss(equity_curve: pd.Series,
-                     max_daily_loss: float = MAX_DAILY_LOSS_RATIO,
-                     max_weekly_loss: float = 0.05,
-                     max_consecutive_loss_days: int = 5) -> List[RiskDecision]:
+
+def check_daily_loss(
+    equity_curve: pd.Series,
+    max_daily_loss: float = MAX_DAILY_LOSS_RATIO,
+    max_weekly_loss: float = 0.05,
+    max_consecutive_loss_days: int = 5,
+) -> List[RiskDecision]:
     """日亏损 / 周亏损 / 连续亏损熔断"""
     decisions: List[RiskDecision] = []
     if len(equity_curve) < 2:
@@ -305,24 +328,28 @@ def check_daily_loss(equity_curve: pd.Series,
     # 日亏损
     worst_day = float(daily_ret.min())
     if worst_day < -max_daily_loss:
-        decisions.append(RiskDecision(
-            rule="circuit_breaker.daily_loss",
-            level=RiskLevel.BLOCK,
-            passed=False,
-            detail=f"单日亏损 {worst_day:.2%} 超过上限 {-max_daily_loss:.2%}",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="circuit_breaker.daily_loss",
+                level=RiskLevel.BLOCK,
+                passed=False,
+                detail=f"单日亏损 {worst_day:.2%} 超过上限 {-max_daily_loss:.2%}",
+            )
+        )
 
     # 周亏损 (滚动 5 日累计)
     if len(daily_ret) >= 5:
         weekly = (1 + daily_ret).rolling(5).apply(np.prod, raw=True) - 1
         worst_week = float(weekly.min())
         if worst_week < -max_weekly_loss:
-            decisions.append(RiskDecision(
-                rule="circuit_breaker.weekly_loss",
-                level=RiskLevel.BLOCK,
-                passed=False,
-                detail=f"5 日累计亏损 {worst_week:.2%} 超过上限 {-max_weekly_loss:.2%}",
-            ))
+            decisions.append(
+                RiskDecision(
+                    rule="circuit_breaker.weekly_loss",
+                    level=RiskLevel.BLOCK,
+                    passed=False,
+                    detail=f"5 日累计亏损 {worst_week:.2%} 超过上限 {-max_weekly_loss:.2%}",
+                )
+            )
 
     # 连续亏损
     if len(daily_ret) > 0:
@@ -331,20 +358,24 @@ def check_daily_loss(equity_curve: pd.Series,
         groups = (sign != sign.shift()).cumsum()
         max_streak = int(sign.groupby(groups).sum().max()) if len(sign) > 0 else 0
         if max_streak >= max_consecutive_loss_days:
-            decisions.append(RiskDecision(
-                rule="circuit_breaker.consecutive_loss",
-                level=RiskLevel.BLOCK,
-                passed=False,
-                detail=f"连续亏损 {max_streak} 天, 上限 {max_consecutive_loss_days}",
-            ))
+            decisions.append(
+                RiskDecision(
+                    rule="circuit_breaker.consecutive_loss",
+                    level=RiskLevel.BLOCK,
+                    passed=False,
+                    detail=f"连续亏损 {max_streak} 天, 上限 {max_consecutive_loss_days}",
+                )
+            )
 
     if not decisions:
-        decisions.append(RiskDecision(
-            rule="circuit_breaker.passed",
-            level=RiskLevel.INFO,
-            passed=True,
-            detail=f"日最大亏损 {worst_day:.2%} (上限 {-max_daily_loss:.2%})",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="circuit_breaker.passed",
+                level=RiskLevel.INFO,
+                passed=True,
+                detail=f"日最大亏损 {worst_day:.2%} (上限 {-max_daily_loss:.2%})",
+            )
+        )
 
     return decisions
 
@@ -353,50 +384,88 @@ def check_daily_loss(equity_curve: pd.Series,
 # 4. 数据完整性
 # ============================================================================
 
-def check_data_freshness(data: pd.DataFrame,
-                          max_age_days: int = 5) -> List[RiskDecision]:
-    """检查最新数据时间, 避免用过期数据交易"""
+
+# 数据新鲜度阈值的环境变量名（单位：交易日）。
+# 注意与缓存陈旧阈值（CACHE_MAX_AGE_DAYS，另一语义）无关，勿混用。
+FRESHNESS_MAX_AGE_ENV = "DATA_FRESHNESS_MAX_AGE_DAYS"
+
+
+def _resolve_freshness_max_age_days() -> int:
+    """解析数据新鲜度阈值：环境变量 DATA_FRESHNESS_MAX_AGE_DAYS，默认 5 个交易日。"""
+    raw = os.environ.get(FRESHNESS_MAX_AGE_ENV, "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            logger.warning(f"{FRESHNESS_MAX_AGE_ENV}={raw!r} 非整数, 回退默认 5")
+    return 5
+
+
+def check_data_freshness(data: pd.DataFrame, max_age_days: int | None = None) -> List[RiskDecision]:
+    """检查最新数据时间, 避免用过期数据交易。
+
+    年龄按「交易日龄」近似（OPEN-2026-1008-07③ 第二处自然日点位）：
+    latest..now 之间的 business day 数（不含两端点）。bdate_range 只排周末、
+    不剔除中国法定节假日，长假周仍计入工作日 → 年龄略偏高 → 偏保守
+    （fail-closed：宁可多拦不漏拦），与 data-engine quality_gate._compute_freshness 同口径。
+    max_age_days 为 None 时取环境变量 DATA_FRESHNESS_MAX_AGE_DAYS（默认 5，单位=交易日）。
+    """
     decisions: List[RiskDecision] = []
-    if data.empty or 'date' not in data.columns:
-        decisions.append(RiskDecision(
-            rule="data.empty",
-            level=RiskLevel.BLOCK,
-            passed=False,
-            detail="data 为空或无 date 列",
-        ))
+    if max_age_days is None:
+        max_age_days = _resolve_freshness_max_age_days()
+    if data.empty or "date" not in data.columns:
+        decisions.append(
+            RiskDecision(
+                rule="data.empty",
+                level=RiskLevel.BLOCK,
+                passed=False,
+                detail="data 为空或无 date 列",
+            )
+        )
         return decisions
 
-    latest = pd.to_datetime(data['date']).max()
-    age = (datetime.now() - latest.to_pydatetime()).days if hasattr(latest, 'to_pydatetime') else \
-          (pd.Timestamp.now() - latest).days
+    latest = pd.to_datetime(data["date"]).max()
+    now_dt = datetime.now()
+    if latest >= now_dt:
+        # 数据时间戳不早于当前时刻（时钟偏斜/未来日期）→ 视为全新鲜
+        age = 0
+    else:
+        # latest..now 之间的 business day 数, 不含两端点（近似性见 docstring）
+        age = max(len(pd.bdate_range(start=latest, end=now_dt)) - 1, 0)
     if age > max_age_days:
-        decisions.append(RiskDecision(
-            rule="data.staleness",
-            level=RiskLevel.BLOCK,
-            passed=False,
-            detail=f"数据最新日期 {latest.date()} 距今 {age} 天, 超过 {max_age_days} 天上限",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="data.staleness",
+                level=RiskLevel.BLOCK,
+                passed=False,
+                detail=f"数据最新日期 {latest.date()} 距今 {age} 个交易日, 超过 {max_age_days} 个交易日上限",
+            )
+        )
 
     # NaN/Inf
-    for col in ['close', 'open', 'high', 'low', 'volume']:
+    for col in ["close", "open", "high", "low", "volume"]:
         if col in data.columns:
             arr = data[col].values
             # 检查是否包含 NaN 或 Inf
             if pd.isna(arr).any() or np.isinf(arr[~pd.isna(arr)]).any():
-                decisions.append(RiskDecision(
-                    rule=f"data.nan_inf.{col}",
-                    level=RiskLevel.BLOCK,
-                    passed=False,
-                    detail=f"列 {col} 包含 NaN/Inf",
-                ))
+                decisions.append(
+                    RiskDecision(
+                        rule=f"data.nan_inf.{col}",
+                        level=RiskLevel.BLOCK,
+                        passed=False,
+                        detail=f"列 {col} 包含 NaN/Inf",
+                    )
+                )
 
     if not decisions:
-        decisions.append(RiskDecision(
-            rule="data.passed",
-            level=RiskLevel.INFO,
-            passed=True,
-            detail=f"数据最新日期 {latest.date()}, {len(data)} 行",
-        ))
+        decisions.append(
+            RiskDecision(
+                rule="data.passed",
+                level=RiskLevel.INFO,
+                passed=True,
+                detail=f"数据最新日期 {latest.date()}, {len(data)} 行",
+            )
+        )
     return decisions
 
 
@@ -404,43 +473,51 @@ def check_data_freshness(data: pd.DataFrame,
 # 5. 统一入口
 # ============================================================================
 
+
 class RiskEngine:
     """统一风控引擎, 执行多层检查并汇总报告"""
 
-    def __init__(self,
-                 max_daily_loss: float = MAX_DAILY_LOSS_RATIO,
-                 max_single_weight: float = MAX_SINGLE_STOCK_WEIGHT,
-                 max_industry_concentration: float = 0.30,
-                 max_leverage: float = 1.0,
-                 data_max_age_days: int = 5):
+    def __init__(
+        self,
+        max_daily_loss: float = MAX_DAILY_LOSS_RATIO,
+        max_single_weight: float = MAX_SINGLE_STOCK_WEIGHT,
+        max_industry_concentration: float = 0.30,
+        max_leverage: float = 1.0,
+        data_max_age_days: int | None = None,
+    ):
         self.max_daily_loss = max_daily_loss
         self.max_single_weight = max_single_weight
         self.max_industry_concentration = max_industry_concentration
         self.max_leverage = max_leverage
+        # None → 由 check_data_freshness 内部解析 DATA_FRESHNESS_MAX_AGE_DAYS（默认 5）
         self.data_max_age_days = data_max_age_days
 
-    def pre_trade_check(self, order: Dict[str, Any],
-                        portfolio_value: float,
-                        holdings: Optional[Dict[str, float]] = None) -> RiskDecision:
+    def pre_trade_check(
+        self, order: Dict[str, Any], portfolio_value: float, holdings: Dict[str, float] | None = None
+    ) -> RiskDecision:
         return check_single_order(
-            order, portfolio_value, holdings,
+            order,
+            portfolio_value,
+            holdings,
             max_weight=self.max_single_weight,
         )
 
-    def pre_batch_check(self, orders: List[Dict[str, Any]],
-                        portfolio_value: float,
-                        holdings: Optional[Dict[str, float]] = None) -> RiskReport:
+    def pre_batch_check(
+        self, orders: List[Dict[str, Any]], portfolio_value: float, holdings: Dict[str, float] | None = None
+    ) -> RiskReport:
         report = RiskReport()
         for o in orders:
             report.add(self.pre_trade_check(o, portfolio_value, holdings))
         return report
 
-    def portfolio_check(self, weights: pd.Series,
-                        target_weights: Optional[pd.Series] = None,
-                        industry_map: Optional[Dict[str, str]] = None) -> RiskReport:
+    def portfolio_check(
+        self, weights: pd.Series, target_weights: pd.Series | None = None, industry_map: Dict[str, str] | None = None
+    ) -> RiskReport:
         report = RiskReport()
         for d in check_portfolio(
-            weights, target_weights, industry_map,
+            weights,
+            target_weights,
+            industry_map,
             max_leverage=self.max_leverage,
             max_industry_concentration=self.max_industry_concentration,
         ):
@@ -462,13 +539,13 @@ class RiskEngine:
     def comprehensive_check(
         self,
         data: pd.DataFrame,
-        orders: Optional[List[Dict[str, Any]]] = None,
-        portfolio_value: Optional[float] = None,
-        holdings: Optional[Dict[str, float]] = None,
-        weights: Optional[pd.Series] = None,
-        target_weights: Optional[pd.Series] = None,
-        industry_map: Optional[Dict[str, str]] = None,
-        equity_curve: Optional[pd.Series] = None,
+        orders: List[Dict[str, Any]] | None = None,
+        portfolio_value: float | None = None,
+        holdings: Dict[str, float] | None = None,
+        weights: pd.Series | None = None,
+        target_weights: pd.Series | None = None,
+        industry_map: Dict[str, str] | None = None,
+        equity_curve: pd.Series | None = None,
     ) -> RiskReport:
         report = RiskReport()
         for d in check_data_freshness(data, self.data_max_age_days):
@@ -478,7 +555,9 @@ class RiskEngine:
                 report.add(d)
         if weights is not None:
             for d in check_portfolio(
-                weights, target_weights, industry_map,
+                weights,
+                target_weights,
+                industry_map,
                 max_leverage=self.max_leverage,
                 max_industry_concentration=self.max_industry_concentration,
             ):
@@ -493,9 +572,11 @@ class RiskEngine:
 # 6. CLI 自检
 # ============================================================================
 
+
 def _cli():
     import argparse
     import json
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()

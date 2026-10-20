@@ -11,6 +11,7 @@
 - QUANT_QUALITY_GATE_FRESHNESS_ABORT_DAYS（默认 10）
 - QUANT_QUALITY_GATE_FRESHNESS_DEGRADED_DAYS（默认 5）
 """
+
 from __future__ import annotations
 
 import logging
@@ -70,6 +71,8 @@ _ALIAS_TO_STANDARD = {
     "capital_flow": "moneyflow",
     "dragon_tiger": "top_list",
     "shareholder": "hold_ctrl",
+    # REQ-CITONG-RESUME（2026-09-02）：涨停池五池归一到 PRD 的 limit_list（OPTIONAL 表）。
+    "market_limit_up_pool": "limit_list",
 }
 
 
@@ -166,9 +169,16 @@ class DataQualityGate:
 
     @staticmethod
     def _compute_freshness(daily_df: pd.DataFrame | None, asof: str) -> int:
-        """计算 daily 表最新交易日距离 asof 的自然日数（近似交易日）。
+        """计算 daily 表最新交易日距离 asof 的「交易日龄」近似（OPEN-2026-1008-07③）。
 
-        asof 是 YYYYMMDD 格式。返回非负整数。
+        改用 business-day 范围近似，剔除周末对新鲜度的虚高计数：
+        旧算法 (asof - latest).days 为自然日墙钟差，节假周（含周末）会被整段计入，
+        导致数据实际仅滞后数个工作日却被判 freshness 超阈值、误标 degraded。
+
+        近似性说明（偏保守方向）：pandas bdate_range 只排周末、不剔除中国法定节假日，
+        故长假周仍会计入少量工作日——宁可多标几天、不漏标，属已知近似误差，符合 PRD 意图。
+
+        asof 是 YYYYMMDD 格式。返回非负整数（端点间的交易日数，不含两端点）。
         若 daily_df 为空或无 date 列，返回大数（触发 abort）。
         """
         if daily_df is None or daily_df.empty:
@@ -178,8 +188,13 @@ class DataQualityGate:
         try:
             latest = pd.to_datetime(daily_df["date"]).max()
             asof_dt = pd.to_datetime(asof)
-            delta_days = (asof_dt - latest).days
-            return max(delta_days, 0)
+            # 数据比回测截止日还新 → 新鲜度 0
+            if latest >= asof_dt:
+                return 0
+            # 交易日历近似：latest..asof 之间的 business day 数，不含两端点。
+            # 例：周五 → 下周五 = 5 个交易日（旧自然日算法为 7，会误标 degraded）。
+            bdays = pd.bdate_range(start=latest, end=asof_dt)
+            return max(len(bdays) - 1, 0)
         except Exception as e:
             logger.warning(f"freshness 计算异常: {e}")
             return 999

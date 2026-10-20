@@ -2,41 +2,229 @@
 实盘执行与监控引擎主逻辑
 支持 Paper 模拟 / Live 实盘双模式，含硬风控断路器和审计日志
 """
+
+from __future__ import annotations
+
 import os
 import sys
 import json
 import logging
 import time
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from dataclasses import dataclass, field
 import uuid
 from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# ⚠️ 追加不置顶（OPEN-2026-1010-01）：本目录含与主调度器同名的 engine.py，置顶
+# insert(0) 会让本引擎加载后的一切裸 `import engine` 命中本文件并缓存进全局共享
+# 槽位 sys.modules['engine']（主调度器侧全部拿到错误模块）。追加（append-if-absent）
+# 下本目录内部模块名全仓唯一（或已由 sys.modules 命中），解析不受影响。
+_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ENGINE_DIR not in sys.path:
+    sys.path.append(_ENGINE_DIR)
+# 显式把本技能的 scripts 包登记进 sys.modules（2026-10-11，OPEN-2026-1010-01 同族收口）：
+# `from scripts.config import …` 的解析优先走 sys.modules 而非 sys.path。测试加载器
+# 清空 scripts* 缓存后按文件路径加载本引擎时，若仅靠追加位 sys.path 解析，会命中
+# 主调度器 scripts（无本技能常量）→ ImportError（LOT_SIZE 实测）。注册后解析与
+# sys.path 顺序、槽位残留彻底解耦；与主调度器 execute_stage 的
+# _register_subskill_scripts 同机制，只是内置到引擎自身。
+import importlib.util as _ilu
+
+_scripts_dir = os.path.join(_ENGINE_DIR, "scripts")
+_scripts_spec = _ilu.spec_from_file_location(
+    "scripts", os.path.join(_scripts_dir, "__init__.py"), submodule_search_locations=[_scripts_dir]
+)
+_scripts_pkg = _ilu.module_from_spec(_scripts_spec)
+sys.modules["scripts"] = _scripts_pkg
+_scripts_spec.loader.exec_module(_scripts_pkg)
 
 import pandas as pd
 
 from scripts.config import (
-    EXECUTION_DIR, TRADE_MODE, TRADE_BACKEND, INIT_CAPITAL,
-    MAX_DAILY_LOSS_RATIO, MAX_SINGLE_ORDER_RATIO,
-    MAX_ORDER_FREQUENCY, MIN_COMMISSION, COMMISSION_RATE, STAMP_TAX_RATE,
-    SLIPPAGE, AUDIT_LOG_PATH, ACCOUNT_STATE_PATH
+    EXECUTION_DIR,
+    TRADE_MODE,
+    TRADE_BACKEND,
+    INIT_CAPITAL,
+    LOT_SIZE,
+    MAX_DAILY_LOSS_RATIO,
+    MAX_SINGLE_ORDER_RATIO,
+    MAX_ORDER_FREQUENCY,
+    MAX_BUILDUP_SINGLE_ORDER_MULTIPLIER,
+    ENABLE_BUILDUP_TRANCHE,
+    MAX_TRANCHES_PER_ORDER,
+    MIN_COMMISSION,
+    COMMISSION_RATE,
+    STAMP_TAX_RATE,
+    SLIPPAGE,
+    AUDIT_LOG_PATH,
+    ACCOUNT_STATE_PATH,
 )
 from scripts.base.base_executor import BaseExecutor
 from scripts.base.circuit_breaker import CircuitBreaker
 from scripts.paper_ledger import (
-    PaperTradeRecordV1, AccountSnapshot, PositionState,
-    append_paper_trade, replay_ledger, migrate_legacy_state,
+    PaperTradeRecordV1,
+    append_paper_trade,
+    replay_ledger,
+    migrate_legacy_state,
     get_default_ledger_path,
+    resolve_run_id,
 )
 
 logger = logging.getLogger("execution-monitor-engine")
 
 
+def split_volume_into_tranches(
+    total_volume: int,
+    tranche_count: int,
+    lot_size: int = LOT_SIZE,
+) -> List[int]:
+    """把总股数拆成 ``tranche_count`` 笔，每笔均为 ``lot_size`` 整数倍且和为原总数。
+
+    为何本函数是**纯函数**且独立于 ``sync_positions``：
+      拆分是「等量守恒 + 最小单位整除」两件事的组合，与账户/行情/断路器全无耦合。
+      做成纯函数后可直接被测试穷举（见
+      ``tests/execution_monitor_engine/test_buildup_tranche.py``），
+      不必构造 Account / 价格字典，从而让「拆分正确」与「接线正确」分开举证。
+
+    算式（写实，勿改动语义）：
+
+      lot_total  = total_volume // lot_size          # 总手数（total_volume 已是整手）
+      base       = lot_total // tranche_count        # 每笔基准手数（向下取整）
+      remainder  = lot_total % tranche_count         # 残差手数（< tranche_count）
+      → 前 remainder 笔各 (base + 1) 手，其余各 base 手
+
+    这样残差**按整手摊到前几笔**（而非全压最后一笔），保证：
+
+      · Σ 各笔股数 == total_volume          （守恒，不多买也不少买）
+      · 每笔股数 % lot_size == 0            （A 股最小单位约束）
+      · 任意两笔股数差 ≤ lot_size           （均衡，不会前大后小地退化）
+
+    边界：
+      · ``tranche_count <= 1`` → 原样返回 ``[total_volume]``（不分批）
+      · ``total_volume <= 0``  → 返回 ``[]``（无委托可拆）
+      · ``lot_size <= 0``      → 抛 ValueError（配置非法，fail-fast 而非静默整除为 0）
+      · ``base == 0``（手数不够拆，如 2 手拆 5 笔）→ 退化为按手逐笔，
+        即返回 min(lot_total, tranche_count) 笔、每笔 1 手，守恒仍成立
+
+    参数:
+        total_volume:  待拆总股数（须已为 lot_size 整数倍）
+        tranche_count: 目标批数（≥1）
+        lot_size:      A 股最小交易单位，默认取 config.LOT_SIZE
+
+    返回:
+        每笔股数列表（升序排列，长度 ≤ tranche_count）
+    """
+    if lot_size <= 0:
+        raise ValueError(f"lot_size 必须为正整数，当前 {lot_size}")
+    if tranche_count <= 1:
+        return [total_volume] if total_volume > 0 else []
+    if total_volume <= 0:
+        return []
+
+    lot_total = total_volume // lot_size
+    if lot_total < tranche_count:
+        # 手数不足以铺满批数：按手逐笔，宁可少几笔也不产出 0 股的空委托
+        return [lot_size] * lot_total
+
+    base = lot_total // tranche_count
+    remainder = lot_total % tranche_count
+    return [(base + 1) * lot_size] * remainder + [base * lot_size] * (tranche_count - remainder)
+
+
+def compute_tranche_count(
+    volume: int,
+    price: float,
+    nav: float,
+    max_single_order_ratio: float = MAX_SINGLE_ORDER_RATIO,
+    multiplier: float = MAX_BUILDUP_SINGLE_ORDER_MULTIPLIER,
+    slippage: float = SLIPPAGE,
+    lot_size: int = LOT_SIZE,
+    cap: int = MAX_TRANCHES_PER_ORDER,
+) -> int:
+    """按**实际判据参数**推导需要的批数，而非硬编码「3 笔」/「20%」。
+
+    上界与 ``circuit_breaker._check_buildup_exempt`` 条件 5 **逐字同源**：
+
+        per_tranche_cap = nav × max_single_order_ratio × multiplier
+
+    同源是本函数存在的理由：R 或 k 任一变化，批数自动跟随，
+    不会出现「判据收紧了但拆分还按老上界算」的口径断裂。
+
+    ⚠️ 为何按「单笔最多几手」反推，而不是简单的 ``ceil(金额 / 上界)``
+    ------------------------------------------------------------------
+    朴素算式 ``n = ceil(target_value / per_tranche_cap)`` 在**两处取整**上会漏：
+
+      ① **手数取整**：目标股数向下取整到手，拆分又按手均分并向上摊残差，
+         于是最大一笔可达 ``ceil(lot_total / n)`` 手，比均值多出将近 1 手；
+      ② **滑点上浮**：断路器比较的 ``order_value`` 是**含滑点**的成交金额
+         （``send_order`` 里 ``fill_price = price × (1 + SLIPPAGE)``），
+         不是按委托价算的名义金额。
+
+    两者叠加会出现「名义上拆够了、实际仍超限」的假安全。实测可达的反例
+    （nav=100 万 / 权重 0.5 / 股价 1000 元 / lot=100）：
+        target_value=50 万，上界=20 万 → 朴素算法 n=3 → 拆成 [2手,2手,1手]
+        前两笔各 2 手 = 200,000 名义，**含滑点 200,200 > 200,000 → 被拒**。
+    即组合仍然建不了仓，缺陷只是从「一笔太大」变成「最后一笔太大」。
+
+    故此处改为**按手反推**——先算「单笔最多能放几手」，再由总手数除它：
+
+        lot_value  = lot_size × price × (1 + slippage)   # 单手含滑点金额
+        max_lots   = floor(per_tranche_cap / lot_value)  # 单笔手数上界
+        n          = ceil(lot_total / max_lots)          # lot_total = volume // lot_size
+
+    该算式把 ① ② 一并纳入，可保证**拆分后每笔含滑点金额必定 ≤ 上界**
+    （除非触到 ``cap`` 顶或单手本身即超限，见下）。
+
+    边界（全部 fail-closed，不静默放行）：
+      · ``per_tranche_cap <= 0``（R 或 k 配成 0）→ 返回 ``cap``
+      · ``max_lots <= 0``（单手金额本身已超上界，如高价股 + 小账户）→ 返回 1，
+        拆分无意义，交断路器按既有规则裁决（该放行/该拒由它定，本函数不越权）
+      · ``lot_total <= max_lots`` → 返回 1（一笔即可，无需拆）
+      · 结果被 ``[1, cap]`` 夹紧——至少 1 笔，至多 ``cap`` 笔；
+        达顶仍超上界时由断路器照常拒单（不绕过风控）
+
+    参数:
+        volume:                待拆总股数（须已为 lot_size 整数倍）
+        price:                 委托价（用于把金额上界换算成手数上界）
+        nav:                   当前总资产
+        max_single_order_ratio: 常规单笔闸比例（默认 config.MAX_SINGLE_ORDER_RATIO）
+        multiplier:            建仓单笔倍率 k（默认 config.MAX_BUILDUP_SINGLE_ORDER_MULTIPLIER）
+        slippage:              滑点（默认 config.SLIPPAGE，与 send_order 成交价同源）
+        lot_size:              A 股最小交易单位（默认 config.LOT_SIZE）
+        cap:                   批数硬顶（默认 config.MAX_TRANCHES_PER_ORDER）
+
+    返回:
+        批数（int，≥1 且 ≤ cap）
+    """
+    if volume <= 0 or price <= 0 or lot_size <= 0:
+        return 1
+
+    per_tranche_cap = nav * max_single_order_ratio * multiplier
+    if per_tranche_cap <= 0:
+        return max(1, cap)
+
+    lot_value = lot_size * price * (1.0 + slippage)
+    if lot_value <= 0:
+        return max(1, cap)
+
+    max_lots = int(per_tranche_cap // lot_value)
+    if max_lots <= 0:
+        # 单手即超上界 —— 拆无可拆（高价股 + 小账户），交断路器裁决
+        return 1
+
+    lot_total = volume // lot_size
+    if lot_total <= max_lots:
+        return 1
+
+    n = -(-lot_total // max_lots)  # 等价 ceil，避免浮点边界误差
+    return max(1, min(int(n), max(1, cap)))
+
+
 @dataclass
 class Account:
     """虚拟账户（模拟模式）"""
+
     nav: float = INIT_CAPITAL
     available_cash: float = INIT_CAPITAL
     start_of_day_nav: float = INIT_CAPITAL
@@ -48,7 +236,7 @@ class Account:
         for pos in self.positions.values():
             pos["available_volume"] = pos["volume"]
 
-    def get_current_nav(self, prices: Optional[Dict[str, float]] = None) -> float:
+    def get_current_nav(self, prices: Dict[str, float] | None = None) -> float:
         total = self.available_cash
         if prices:
             for code, pos in self.positions.items():
@@ -56,7 +244,54 @@ class Account:
                 total += pos["volume"] * price
         return total
 
-    def apply_buy(self, code: str, price: float, volume: int, commission: float):
+    def recalc_nav(self, prices: Dict[str, float] | None = None) -> float:
+        """成交后重算并**落库**净值：nav = cash + Σ(volume × price)（F-3）。
+
+        为何必须新增本方法、而不复用 ``get_current_nav``：
+
+          - ``get_current_nav`` 是**风控判定用**的瞬时估值，且有一处刻意保留的
+            历史语义——``prices`` 为空时**整体跳过持仓市值**（仅返回现金）。
+            断路器（``check_send_order``）依赖该语义做保守判定，改动它等于
+            改动风控行为，不在本修复范围内。
+          - 本方法是**账务用**的净值记账：必须**把持仓计入**（否则持仓越多
+            nav 越低，凭空造出虚假亏损），并把结果写回 ``self.nav``。
+
+        为何此前 nav 会冻结在初始资金：``apply_buy/apply_sell`` 只动
+        ``available_cash`` 与 ``positions``，从不更新 ``self.nav``。于是
+        ``save_state`` 落盘的 nav 恒为建仓时的初值——实测 20260830 批次
+        nav 冻结 1,000,000.00，而现金侧已如实扣减至 66,194.97，「较昨日 +0.00」
+        是净值未更新造成的假信号（真实净值 999,766.61，差额 233.39 = 累计佣金）。
+
+        估值口径（降级链，逐档保守）：
+          1. 有行情价 → 按最新价市值法（真实净值）
+          2. 无行情价 → 按持仓成本价（``avg_cost``）。此时**买入的滑点不计入
+             净值减项**：滑点是相对"基准价"的偏离，成交瞬间按成交价记账的
+             市值本就等于付出的现金，真实减项只有佣金/印花税（现金已扣、
+             持仓未补回的部分）。故本档等价于 ``nav -= commission + stamp_tax``。
+
+        参数:
+            prices: 最新价 {code: price}；缺失的标的按 ``avg_cost`` 计价
+
+        返回:
+            重算后的净值（已写回 ``self.nav``）
+        """
+        total = float(self.available_cash)
+        for code, pos in self.positions.items():
+            price = (prices or {}).get(code)
+            if not price or price <= 0:
+                price = pos.get("avg_cost", 0) or 0
+            total += float(pos.get("volume", 0) or 0) * float(price)
+        self.nav = total
+        return total
+
+    def apply_buy(
+        self,
+        code: str,
+        price: float,
+        volume: int,
+        commission: float,
+        prices: Dict[str, float] | None = None,
+    ):
         cost = price * volume + commission
         if cost > self.available_cash:
             raise ValueError(f"资金不足: 需要 {cost}, 可用 {self.available_cash}")
@@ -65,10 +300,22 @@ class Account:
             self.positions[code] = {"volume": 0, "avg_cost": 0.0, "available_volume": 0}
         old_cost = self.positions[code]["avg_cost"] * self.positions[code]["volume"]
         self.positions[code]["volume"] += volume
-        self.positions[code]["avg_cost"] = (old_cost + price * volume) / self.positions[code]["volume"] if self.positions[code]["volume"] > 0 else 0.0
+        self.positions[code]["avg_cost"] = (
+            (old_cost + price * volume) / self.positions[code]["volume"] if self.positions[code]["volume"] > 0 else 0.0
+        )
         # T+1: 买入当日 available_volume 不变,次日 reset_daily 后才可卖
+        # F-3: 成交即重算净值（此前 nav 冻结在初始资金，致"较昨日 +0.00"假信号）
+        self.recalc_nav(prices)
 
-    def apply_sell(self, code: str, price: float, volume: int, commission: float, stamp_tax: float):
+    def apply_sell(
+        self,
+        code: str,
+        price: float,
+        volume: int,
+        commission: float,
+        stamp_tax: float,
+        prices: Dict[str, float] | None = None,
+    ):
         if code not in self.positions or self.positions[code].get("available_volume", 0) < volume:
             raise ValueError(f"可用持仓不足: 需要 {volume}, 可用 {self.positions[code].get('available_volume', 0)}")
         total_fee = commission + stamp_tax
@@ -78,6 +325,8 @@ class Account:
         self.positions[code]["available_volume"] -= volume
         if self.positions[code]["volume"] <= 0:
             del self.positions[code]
+        # F-3: 成交即重算净值
+        self.recalc_nav(prices)
 
     def calc_commission(self, amount: float, is_sell: bool = False) -> float:
         commission = max(amount * COMMISSION_RATE, MIN_COMMISSION)
@@ -96,14 +345,20 @@ class Account:
 class PaperCircuitBreaker(CircuitBreaker):
     """paper 路径断路器：阈值动态取自 engine 模块全局变量。
 
-    ``CircuitBreaker`` 下沉到 ``scripts/base/`` 后，其默认实现读的是
+    ``CircuitBreaker`` 落在 ``scripts/base/`` 后，其默认实现读的是
     ``scripts.config`` 的构造期快照。但 engine 模块在导入时把 config 的值
     **复制**成了自己的模块级全局（MAX_SINGLE_ORDER_RATIO 等），既有测试与
-    运行期调参都是通过改这些全局完成的。故此处覆写 ``_thresholds``，
-    每次检查实时回读 engine 模块的当前全局值。
+    运行期调参都是通过改这些全局完成的。若 paper 侧改用 config 快照，
+    ``monkeypatch.setattr(engine, "MAX_SINGLE_ORDER_RATIO", 10.0)`` 就会失效。
+
+    故此处覆写 ``_thresholds``，每次检查实时回读 engine 模块的当前全局值，
+    保持与下沉前完全一致的行为。
+
+    直接引用模块级名字（而非 ``globals()["..."]``）：同为动态读取，效果一致，
+    但静态分析可见、重命名时能同步、也不会被判为未使用导入。
     """
 
-    def _thresholds(self):
+    def _thresholds(self) -> tuple[float, float, int]:
         return MAX_DAILY_LOSS_RATIO, MAX_SINGLE_ORDER_RATIO, MAX_ORDER_FREQUENCY
 
 
@@ -121,7 +376,7 @@ class AuditLogger:
         volume: int,
         price: float,
         status: str,
-        metadata: Optional[Dict] = None,
+        metadata: Dict | None = None,
     ):
         entry = {
             "timestamp": datetime.now().isoformat(),
@@ -141,7 +396,7 @@ class AuditLogger:
         if not os.path.exists(self.log_path):
             return []
         logs = []
-        with open(self.log_path, "r", encoding="utf-8") as f:
+        with open(self.log_path, encoding="utf-8") as f:
             for line in f:
                 logs.append(json.loads(line.strip()))
         return logs[-n:]
@@ -150,8 +405,12 @@ class AuditLogger:
 class PaperExecutor(BaseExecutor):
     """模拟交易执行器（P1-1: 集成追加式 JSONL 账本）"""
 
-    def __init__(self, init_capital: float = INIT_CAPITAL):
+    def __init__(self, init_capital: float = INIT_CAPITAL, run_id: str | None = None):
         super().__init__()
+        # W7：任务归属（run_id）由**记录内字段**承担，不由账本路径隔离承担。
+        # 取值优先级 `ctx.task_id` > `env JINGNI_RUN_ID` > `"unknown"`（后两者在
+        # resolve_run_id 内，落 unknown 时打 WARN——空 run_id 会让 run 切片静默失效）。
+        self.run_id = resolve_run_id(run_id)
         self.account = Account(nav=init_capital, available_cash=init_capital)
         # 用 paper 专用子类替换基类实例：阈值实时回读 engine 全局，
         # 保证 monkeypatch.setattr(engine, "MAX_*") 仍然生效（见 PaperCircuitBreaker 说明）
@@ -164,11 +423,16 @@ class PaperExecutor(BaseExecutor):
         self.init_capital = init_capital
         self._trade_seq = 0  # 用于生成 execution_id
 
+        # 最近一次 sync_positions 使用的行情（2026-08-31 新增）。
+        # 用途：send_order 计算 nav 时必须能估值**全部持仓**（含本次不在
+        # target_weights 里的标的，如待清仓的 600000.SH）。不持有时
+        # Account.get_current_nav 会把它们按 0 计 → nav 被低估 →
+        # 单日亏损闸算出虚假亏损而拒单（归因降级根因链第二环）。
+        self._current_prices: Dict[str, float] = {}
+
         # P1-1.6a: 旧状态自动迁移（account_state.json 存在但 ledger.jsonl 不存在）
         try:
-            migrated = migrate_legacy_state(
-                Path(self.ledger_path), Path(ACCOUNT_STATE_PATH), init_capital
-            )
+            migrated = migrate_legacy_state(Path(self.ledger_path), Path(ACCOUNT_STATE_PATH), init_capital)
             if migrated:
                 logger.info("P1-1 旧 account_state.json 已迁移为 ledger.jsonl")
         except Exception as e:
@@ -195,6 +459,13 @@ class PaperExecutor(BaseExecutor):
             # 有历史记录，用重建结果覆盖 account
             self.account.available_cash = snapshot.cash
             self.account.nav = snapshot.nav
+            # P1-1 下 ledger 是 source of truth 且**优先于** account_state.json
+            # （load_state 见 _ledger_restored 即跳过），故日初净值必须在此一并
+            # 恢复：否则重启后 nav=70 万而 sod 仍为 INIT_CAPITAL=100 万，当日盈亏
+            # 被凭空算成 -30%，单日亏损检查永久误杀、账户无法交易（2026-08-28 实测）。
+            # 保守取"上次有成交那日的收盘净值"作为当日基线——等价于"当日盈亏从 0
+            # 起算"，不会虚增也不会洗白历史亏损。
+            self.account.start_of_day_nav = self._resolve_sod_on_restore(snapshot)
             # PositionState → account.positions dict
             self.account.positions = {
                 code: {
@@ -207,10 +478,35 @@ class PaperExecutor(BaseExecutor):
             self._ledger_restored = True
             logger.info(
                 f"P1-1 已从 ledger 重建状态: nav={snapshot.nav}, "
-                f"持仓标的数={len(snapshot.positions)}"
+                f"sod={self.account.start_of_day_nav}, 持仓标的数={len(snapshot.positions)}"
             )
         else:
             self._ledger_restored = False
+
+    def _resolve_sod_on_restore(self, snapshot) -> float:
+        """从 ledger 快照推导重启后的日初净值基线。
+
+        优先级：
+        1. **同日已有成交** → 该日首笔成交前的净值（当日基线已存在于本次会话
+           之外无从得知，取当日首笔的 ``nav_after`` 之前值不可得，故退化为
+           ``snapshot.nav``）——此时当日盈亏已被当日成交体现，用当前净值作基线
+           会洗白当日已实现亏损，但 ledger 未记录"成交前净值"，属数据缺失；
+        2. **上次成交在往日** → 直接取 ``snapshot.nav``（= 上一交易日收盘净值），
+           这正是严格意义上的"日初净值"，无信息损失。
+
+        两种情形统一返回 ``snapshot.nav``：情形 2 精确，情形 1 是 ledger 未记录
+        成交前净值的固有降级（与二期 live 侧"日内冷启动漏损"同源，已文档化）。
+
+        绝不返回 ``INIT_CAPITAL``——历史盈亏会让它与真实净值脱节，直接导致
+        单日亏损检查误杀或失效。
+        """
+        today = datetime.now().strftime("%Y-%m-%d")
+        if snapshot.last_trade_date == today:
+            logger.warning(
+                "P1-1 ledger 含当日成交，日初净值降级取当前净值"
+                "（ledger 未记录成交前净值，当日已实现亏损不纳入单日亏损计算）"
+            )
+        return float(snapshot.nav)
 
     def _append_trade_record(
         self,
@@ -246,6 +542,8 @@ class PaperExecutor(BaseExecutor):
                 nav_after=nav_after,
                 confirmed=True,
                 created_at=ts,
+                # W7：任务归属随成交一起落账（account 全量口径下用于标注"本轮新增 N 笔"）
+                run_id=self.run_id,
             )
             append_paper_trade(Path(self.ledger_path), record)
         except Exception as e:
@@ -256,12 +554,16 @@ class PaperExecutor(BaseExecutor):
         code: str,
         side: str,
         volume: int,
-        price: Optional[float] = None,
-        order_type: str = "limit"
+        price: float | None = None,
+        order_type: str = "limit",
+        target_value: float | None = None,
     ) -> Dict[str, Any]:
-        # 数量校验: A股最小100股
-        if volume < 100 or volume % 100 != 0:
-            return {"success": False, "error": f"下单数量需为100的整数倍且≥100, 当前 {volume}"}
+        # 数量校验: A股最小 LOT_SIZE 股（默认 100）
+        if volume < LOT_SIZE or volume % LOT_SIZE != 0:
+            return {
+                "success": False,
+                "error": f"下单数量需为{LOT_SIZE}的整数倍且≥{LOT_SIZE}, 当前 {volume}",
+            }
 
         # 价格校验
         if order_type == "limit" and price is None:
@@ -281,31 +583,59 @@ class PaperExecutor(BaseExecutor):
                 fill_price = base_price * (1 - SLIPPAGE)
 
         order_value = fill_price * volume
-        check = self.circuit_breaker.check_send_order(self.account, code, order_value)
+        check = self.circuit_breaker.check_send_order(
+            self.account,
+            code,
+            order_value,
+            # 必须传 prices（2026-08-31 修复，归因降级根因链的第二环）：
+            # 不传时 Account.get_current_nav 对**不在 prices 里的持仓**按 0 估值
+            # （`prices.get(code, avg_cost)` 在 prices 为 None 时整体跳过持仓市值），
+            # 使 nav 被系统性低估 → 单日亏损闸算出虚假亏损而拒单。
+            #   实测：账户持有 600000.SH 5000 股（成本 5.0 万），不传 prices 时
+            #   nav = 94.99 万（仅现金）→ 单日亏损 -5.01% > 阈值 2% → 全部拒单
+            #   → ledger 0 字节 → 归因报告降级。
+            # 传入后 nav = 99.9987 万 → 单日亏损 -0.001% → 正常放行。
+            prices=self._current_prices,
+            target_value=target_value,
+        )
 
         if not check["allowed"]:
             return {"success": False, "error": check["reason"]}
 
         order_id = str(uuid.uuid4())[:12]
         try:
+            # F-3：成交后按最新价重算净值。``_current_prices`` 由 sync_positions
+            # 记录（供断路器估值全部持仓），此处复用其作为行情来源；为空时
+            # recalc_nav 自动降级为成本法（等价 nav -= 佣金+印花税）。
             if side == "buy":
                 commission = self.account.calc_commission(order_value, is_sell=False)
-                self.account.apply_buy(code, fill_price, volume, commission)
+                self.account.apply_buy(code, fill_price, volume, commission, prices=self._current_prices)
             elif side == "sell":
                 total_fee = self.account.calc_commission(order_value, is_sell=True)
                 stamp_tax = order_value * STAMP_TAX_RATE
                 commission = total_fee - stamp_tax
-                self.account.apply_sell(code, fill_price, volume, commission, stamp_tax)
+                self.account.apply_sell(code, fill_price, volume, commission, stamp_tax, prices=self._current_prices)
             else:
                 return {"success": False, "error": f"未知 side: {side}"}
 
             self.orders[order_id] = {
-                "order_id": order_id, "code": code, "side": side,
-                "volume": volume, "price": fill_price, "order_price": base_price,
+                "order_id": order_id,
+                "code": code,
+                "side": side,
+                "volume": volume,
+                "price": fill_price,
+                "order_price": base_price,
                 "status": "filled",
                 "timestamp": datetime.now().isoformat(),
             }
-            self.audit.log_order(order_id, code, side, volume, fill_price, "filled", {"order_price": base_price})
+            # 审计留痕：建仓豁免放行必须有痕迹（2026-08-31）。
+            # 不放行时 check["reason"] 为空串（原有语义），放行且命中豁免时
+            # reason 以「建仓豁免」开头——据此区分常规成交与豁免成交。
+            _meta: Dict[str, Any] = {"order_price": base_price}
+            if check.get("reason"):
+                _meta["buildup_exempt"] = True
+                _meta["exempt_reason"] = check["reason"]
+            self.audit.log_order(order_id, code, side, volume, fill_price, "filled", _meta)
             # P1-1.5: 成交后追加 record 到 ledger.jsonl（事务日志）
             stamp_tax_amt = order_value * STAMP_TAX_RATE if side == "sell" else 0.0
             self._append_trade_record(code, side, volume, fill_price, base_price, commission, stamp_tax_amt)
@@ -324,11 +654,14 @@ class PaperExecutor(BaseExecutor):
     def query_positions(self) -> pd.DataFrame:
         rows = []
         for code, pos in self.account.positions.items():
-            rows.append({
-                "code": code, "volume": pos["volume"],
-                "available_volume": pos.get("available_volume", pos["volume"]),
-                "avg_cost": pos["avg_cost"]
-            })
+            rows.append(
+                {
+                    "code": code,
+                    "volume": pos["volume"],
+                    "available_volume": pos.get("available_volume", pos["volume"]),
+                    "avg_cost": pos["avg_cost"],
+                }
+            )
         return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["code", "volume", "available_volume", "avg_cost"])
 
     def sync_positions(
@@ -337,6 +670,10 @@ class PaperExecutor(BaseExecutor):
         prices: Dict[str, float],
     ) -> List[Dict]:
         """同步目标仓位，生成买卖订单列表"""
+        # 记录本次行情：供后续 send_order 估值全部持仓（含非目标标的）使用。
+        # 见 __init__ 中 _current_prices 的说明——不记录会导致 nav 低估、
+        # 单日亏损闸误判（2026-08-31 修复）。
+        self._current_prices = dict(prices or {})
         nav = self.account.get_current_nav(prices)
         orders_to_execute = []
 
@@ -348,32 +685,80 @@ class PaperExecutor(BaseExecutor):
             pos = self.account.positions.get(code, {})
             current_volume = pos.get("volume", 0)
             current_available = pos.get("available_volume", current_volume)
-            target_volume = int((target_value / price) // 100 * 100)
+            target_volume = int((target_value / price) // LOT_SIZE * LOT_SIZE)
 
             if target_volume > current_volume:
                 # 需买入(看总持仓差额)
                 diff = target_volume - current_volume
-                if diff >= 100:
-                    orders_to_execute.append({
-                        "code": code, "side": "buy", "volume": diff,
-                        "price": price, "order_type": "limit",
-                    })
+                if diff >= LOT_SIZE:
+                    # 批数按**实际待成交量**推导（与条件 5 上界同源）：
+                    # 首次建仓时 diff == target_volume；加仓时 diff 更小，
+                    # 可能一笔即可——避免小额补仓被无谓拆成多笔。
+                    # ENABLE_BUILDUP_TRANCHE 关闭时为 1（= 不分批的原行为）。
+                    n_buy = compute_tranche_count(diff, price, nav) if ENABLE_BUILDUP_TRANCHE else 1
+                    volumes = split_volume_into_tranches(diff, n_buy)
+                    for idx, vol in enumerate(volumes):
+                        orders_to_execute.append(
+                            {
+                                "code": code,
+                                "side": "buy",
+                                "volume": vol,
+                                "price": price,
+                                "order_type": "limit",
+                                # 建仓豁免上下文（2026-08-31）：单笔闸需按「该标的的
+                                # 目标持仓金额」判定，否则等权组合永远无法建仓。
+                                #
+                                # ⚠️ 分批后仍携带**完整** target_value（非单笔金额）：
+                                # 条件 3/4/5 的判据都是 order_value 与「nav 或 target
+                                # 的某个比例」比较，与"这是第几批"无关。若改成单笔
+                                # 金额，进度闸（单笔 ≤ 目标额 × TFR）会退化成恒真，
+                                # 豁免就变成"过了硬顶就无边"。
+                                "target_value": target_value,
+                                # 批次标识：供下游（live 摘要/审计/报告）识别同一标的
+                                # 的多笔委托，避免 n 笔被误读成 n 个独立标的。
+                                "tranche_index": idx + 1,
+                                "tranche_total": len(volumes),
+                            }
+                        )
             elif target_volume < current_available:
                 # 需卖出(只能卖可用部分,T+1约束)
+                # 减仓与建仓共用同一套分批口径，避免两条路径规则分叉。
                 diff = current_available - target_volume
-                if diff >= 100:
-                    orders_to_execute.append({
-                        "code": code, "side": "sell", "volume": diff,
-                        "price": price, "order_type": "limit",
-                    })
+                if diff >= LOT_SIZE:
+                    n_sell = compute_tranche_count(diff, price, nav) if ENABLE_BUILDUP_TRANCHE else 1
+                    volumes = split_volume_into_tranches(diff, n_sell)
+                    for idx, vol in enumerate(volumes):
+                        orders_to_execute.append(
+                            {
+                                "code": code,
+                                "side": "sell",
+                                "volume": vol,
+                                "price": price,
+                                "order_type": "limit",
+                                # 减仓同样属「向目标权重调整」，一并传入目标额，
+                                # 使建仓/减仓两条路径共用同一套判据（避免口径分叉）。
+                                # 语义同上：完整目标额，非单笔金额。
+                                "target_value": target_value,
+                                "tranche_index": idx + 1,
+                                "tranche_total": len(volumes),
+                            }
+                        )
 
         return orders_to_execute
 
     def save_state(self):
-        """持久化账户状态"""
+        """持久化账户状态。
+
+        ⚠️ ``start_of_day_nav`` 必须一并落盘（2026-08-28 修复）：此前只写
+        nav/available_cash/positions，导致 paper 侧日初净值不跨重启持久——
+        重启后 ``Account`` 回落默认 ``INIT_CAPITAL``，单日亏损检查的基线被
+        悄悄重置，当日已实现亏损被"洗白"。``Account.to_dict()`` 本就导出该
+        字段，此处只是不再丢掉它。
+        """
         state = {
             "nav": self.account.nav,
             "available_cash": self.account.available_cash,
+            "start_of_day_nav": self.account.start_of_day_nav,
             "positions": self.account.positions,
             "updated_at": datetime.now().isoformat(),
         }
@@ -394,13 +779,16 @@ class PaperExecutor(BaseExecutor):
         if not os.path.exists(ACCOUNT_STATE_PATH):
             logger.info("无账户状态文件，使用初始资金")
             return False
-        with open(ACCOUNT_STATE_PATH, "r", encoding="utf-8") as f:
+        with open(ACCOUNT_STATE_PATH, encoding="utf-8") as f:
             state = json.load(f)
         self.account.nav = state.get("nav", INIT_CAPITAL)
         self.account.available_cash = state.get("available_cash", INIT_CAPITAL)
+        # 与 save_state 对称读回日初净值；无该键（旧状态文件）时退化为当前 nav，
+        # 而非 INIT_CAPITAL——后者在账户已盈亏时会凭空造出一个错误基线。
+        self.account.start_of_day_nav = state.get("start_of_day_nav", self.account.nav)
         positions = state.get("positions", {})
         # 兼容旧状态文件:补齐 available_volume 字段
-        for code, pos in positions.items():
+        for _code, pos in positions.items():
             if "available_volume" not in pos:
                 pos["available_volume"] = pos.get("volume", 0)
         self.account.positions = positions
@@ -430,58 +818,189 @@ def run(ctx) -> Dict[str, Any]:
 
         portfolio_path = ctx.get_artifact("PORTFOLIO")
         if not portfolio_path or not os.path.exists(portfolio_path):
-            return {"success": False, "artifact_path": "", "metadata": {}, "error": "目标权重文件不存在"}
+            # OPEN-2026-0815-03：目标权重文件缺失时降级而非硬失败，返回
+            # success=True + degraded=True，避免 `目标权重文件不存在` 击穿整条管线
+            # （FSM DEGRADED → REPORT 失败）。
+            #
+            # W3/F2（2026-08-31 P0 根治）：**不再写空账本**。
+            # 原实现 `Path(_empty_ledger).write_text("")` 会触碰**共享账本**——
+            # 该文件由 paper/live 执行器以追加模式持有，是本轮与历史成交的唯一载体。
+            # 降级分支本轮一笔未成交，却去创建一个 0 字节 ledger：
+            #   · 目录全新时：凭空造出"本轮无成交"的伪证据，且一旦真实成交后续追加
+            #     进来，这份账本会与"本轮 0 成交"的声明自相矛盾；
+            #   · 目录已有历史账本时：写分支被 `if not exists` 挡住（看似安全），
+            #     但"是否落空账本"变成取决于目录状态的**隐式行为**，无法从代码读出。
+            # 处置：降级只**声明**契约字段（degraded / orders_executed=0 /
+            # ledger_written=False），一律不触碰共享账本；下游归因改按契约字段判空
+            # （W3/F3），不再依赖"账本文件是否为空"。
+            logger.warning(
+                "未找到目标权重文件（PORTFOLIO 产物缺失），EXECUTION 降级运行（本轮 0 成交，按 W3/F2 契约不写空账本）。"
+            )
+            os.makedirs(EXECUTION_DIR, exist_ok=True)
+            return {
+                "success": True,
+                "artifact_path": AUDIT_LOG_PATH,
+                "metadata": {
+                    "orders_executed": 0,
+                    "orders_failed": 0,
+                    "account_snapshot": {"nav": INIT_CAPITAL, "cash": INIT_CAPITAL, "positions": {}},
+                    "mode": TRADE_MODE,
+                    "degraded": True,
+                    "degrade_reason": "目标权重文件（PORTFOLIO 产物）缺失，无交易可执行",
+                    # W3/F2：本轮未向共享账本写入任何记录（不再落空账本文件）
+                    "ledger_written": False,
+                    "ledger_path": get_default_ledger_path(),
+                    # W7：本轮 run_id（降级分支一笔未成交，run_id 仍须留痕供归因判据对齐）
+                    "run_id": resolve_run_id(getattr(ctx, "task_id", "")),
+                },
+                "error": "",
+            }
 
-        with open(portfolio_path, "r", encoding="utf-8") as f:
+        with open(portfolio_path, encoding="utf-8") as f:
             target_weights = json.load(f)
+
+        # P0-B/Critical-2（2026-08-28）：模式判定上移，使取价逻辑可分模式处理。
+        mode = TRADE_MODE
 
         data_path = ctx.get_artifact("DATA")
         prices = {}
         if data_path and os.path.exists(data_path):
             data = pd.read_parquet(data_path)
-            latest = data[data['date'] == data['date'].max()]
-            prices = dict(zip(latest['code'], latest['close']))
-        else:
+            latest = data[data["date"] == data["date"].max()]
+            prices = dict(zip(latest["code"], latest["close"], strict=False))
+        elif mode != "live":
+            # paper 保留既有兜底行为（不改变 paper 默认行为）。
+            # live **不在此兜底**——实盘价必须来自实时快照（见下方 get_quotes 校验），
+            # 任由 10 元兜底进入 live 会让 权重→股数 换算完全失真，且该失真价会被
+            # _live_risk_guard 复用于 order_value 占比检查，等于让硬风控基于一个
+            # 假价格做判断后放行。
             for code in target_weights:
                 prices[code] = 10.0
-            logger.warning("无行情数据，使用默认价格10元")
+            logger.warning("无行情数据，使用默认价格10元（仅 paper 模式）")
+        else:
+            logger.info("live 模式：跳过历史收盘价兜底，委托价将由实时行情快照提供")
 
-        mode = TRADE_MODE
         if mode == "paper":
-            executor = PaperExecutor()
+            executor = PaperExecutor(run_id=getattr(ctx, "task_id", ""))
             executor.load_state()
         elif mode == "live":
+            # ── 实盘代码隔离（R-EXEC 红线，2026-09-07）──────────────────
+            # 真实下单能力（三个券商适配器 + 确认闸门 + 实时取价）已全部迁出
+            # 本文件，集中于 `scripts/live_trading.py`，由同步脚本按**文件名**
+            # 精确剔除，不进共享层（B 树）。
+            #
+            # 为何用惰性 import + 委托，而不是留 `if mode == "live"` 内联：
+            #   本文件需整体进入 B 树（编排层，paper 路径必须可达）。内联实盘
+            #   代码意味着「B 树内含真实下单代码」，只能靠**内容模式扫描**去抓；
+            #   而实测 R-EXEC 的内容模式（buy_stock/sell_stock/place_order/
+            #   xttrader）对 gm 通道的 `gm.order_volume()` **零命中**——扫不出来。
+            #   抽走后判据退化为「这个模块在不在」，结构性、零漏判。
+            #
+            # 惰性 import 使 B 树（无 live_trading.py）内本分支依然安全：
+            #   导入失败即降级 paper，不会 ImportError 击穿管线。
             backend = TRADE_BACKEND
-            if backend == "xtquant":
-                from scripts.adapters.xtquant_adapter import XtQuantExecutor
-                executor = XtQuantExecutor()
-                if not executor.connect():
-                    return {"success": False, "artifact_path": "", "metadata": {},
-                            "error": "miniQMT 连接失败,请检查 XTQUANT_PATH/XTQUANT_ACCOUNT 配置及客户端运行状态"}
-            elif backend == "gm":
-                from scripts.adapters.gm_adapter import GMExecutor
-                executor = GMExecutor()
-                if not executor._try_connect():
-                    # gm 连接失败时降级到 PaperExecutor，保证执行监控流程不中断
-                    # （gm.api 的 get_cash 对仿真账户会报 1013；实盘账户终端未就绪也会失败）
-                    logger.warning(
-                        "掘金终端连接失败，降级到模拟交易模式(PaperExecutor)。"
-                        "如需实盘，请检查 GM_TOKEN/GM_ACCOUNT_ID、掘金终端登录状态及账户实盘交易权限。"
-                    )
-                    executor = PaperExecutor()
+            try:
+                from scripts.live_trading import build_live_executor
+
+                # 显式传入本模块的 PaperExecutor：live_trading 侧绝不可裸
+                # `from engine import`——`engine` 是主调度器与各子技能共享的
+                # sys.modules 槽位名，裸导入会按 sys.path 顺序随机命中并反向
+                # 污染该槽位（OPEN-2026-1010-01）。
+                executor, mode, live_err = build_live_executor(backend, paper_executor_cls=PaperExecutor)
+                if executor is None:
+                    return {
+                        "success": False,
+                        "artifact_path": "",
+                        "metadata": {},
+                        "error": live_err,
+                    }
+                if mode == "paper":  # 后端不可用降级 → 需载入 paper 账本状态
                     executor.load_state()
-                    mode = "paper"  # 降级标记
-            else:
-                return {"success": False, "artifact_path": "", "metadata": {},
-                        "error": f"不支持的交易后端: {backend}"}
+            except ImportError as e:
+                # B 树（共享层）无实盘能力：明确告警后降级 paper，不静默、不报错击穿。
+                logger.warning(f"实盘能力不可用（共享层未含 scripts/live_trading.py），降级为模拟交易: {e}")
+                executor = PaperExecutor(run_id=getattr(ctx, "task_id", ""))
+                executor.load_state()
+                mode = "paper"
         else:
-            return {"success": False, "artifact_path": "", "metadata": {},
-                    "error": f"未知交易模式: {mode}(应为 paper/live)"}
+            return {
+                "success": False,
+                "artifact_path": "",
+                "metadata": {},
+                "error": f"未知交易模式: {mode}(应为 paper/live)",
+            }
+
+        # ------------------------------------------------------------------
+        # P0-B/Critical-2（2026-08-28）：live 下单强制实时取价，失败即拒单
+        # ------------------------------------------------------------------
+        # 背景：prices 取自历史 Parquet 末行 close（非实时）。live 下用它算委托量会
+        # 系统性偏离实际成交金额，且 _live_risk_guard 的 order_value 占比检查复用
+        # 同一价格 → 硬风控的有效性依赖一个可能失真的输入。
+        # 处置：live 且执行器能提供实时行情时，以实时快照覆盖 prices；取不到即拒单，
+        # 并校验停牌/涨跌停/无成交（无有效价 = 不下单）。paper 行为完全不变。
+        # ------------------------------------------------------------------
+        if mode == "live":
+            # 实盘取价与可交易性校验已迁入 scripts/live_trading.py（红线隔离层）。
+            # 惰性 import：B 树内该模块不存在 → ImportError → 降级 paper，不击穿管线。
+            try:
+                from scripts.live_trading import resolve_live_prices
+
+                live_prices, live_price_err = resolve_live_prices(executor, target_weights)
+            except ImportError:
+                # 共享层无实盘能力时不可能走到 live（上面构造执行器已降级为 paper），
+                # 此分支仅为防御：即便被绕过也不静默下单，直接拒单。
+                return {
+                    "success": False,
+                    "artifact_path": "",
+                    "metadata": {"mode": mode},
+                    "error": "共享层不含实盘取价能力（scripts/live_trading.py 缺失），拒绝以实时价下单。",
+                }
+            if live_price_err:
+                return {
+                    "success": False,
+                    "artifact_path": "",
+                    "metadata": {"mode": mode},
+                    "error": live_price_err,
+                }
+            prices = live_prices
+        elif not prices:
+            # 由 live 降级为 paper（gm/tdxquant 连接失败）且无历史数据时补齐兜底价，
+            # 保证降级路径行为与「直接 paper 运行」一致——降级不应比原生 paper 更严。
+            for code in target_weights:
+                prices[code] = 10.0
+            logger.warning("降级为 paper 且无行情数据，使用默认价格10元（保持与原生 paper 一致）")
 
         # 仅 paper 执行器有 account 字段和 reset_daily 语义
         if hasattr(executor, "account") and executor.account is not None:
             executor.account.reset_daily()
         orders = executor.sync_positions(target_weights, prices)
+
+        # ------------------------------------------------------------------
+        # P0-B/High-4（2026-08-28）：live 显式确认闸门
+        # ------------------------------------------------------------------
+        # 背景：TRADE_MODE=live 时管线走到 EXECUTION 即直接 send_order，无人工确认。
+        # SKILL.md 又明确「实盘」是策略关键词——用户一句"帮我实盘跑一下这个策略"
+        # 即可触发真实报单。叠加 Critical-1（降级仍可下单）后形成高危链路。
+        # 处置：live 下必须先打印账户/标的/预估金额摘要，并取得显式确认，否则拒单。
+        # 默认**不**新增环境变量依赖：确认经 ctx 显式传入（程序化调用）或
+        # LIVE_CONFIRM_TOKEN 环境变量（CLI/运维场景，必需时新增，见下）。
+        # ------------------------------------------------------------------
+        if mode == "live":
+            # 确认闸门实现已迁入 scripts/live_trading.py（红线隔离层），此处仅惰性委派。
+            try:
+                from scripts.live_trading import enforce_live_confirm_gate
+
+                rejected = enforce_live_confirm_gate(orders, prices, executor, TRADE_BACKEND)
+            except ImportError:
+                # 与取价分支同纪律：无实盘能力即拒单，绝不静默放行真实下单。
+                rejected = {
+                    "success": False,
+                    "artifact_path": "",
+                    "metadata": {"mode": mode},
+                    "error": "共享层不含实盘确认闸门（scripts/live_trading.py 缺失），拒绝下单。",
+                }
+            if rejected is not None:
+                return rejected
 
         success_count = 0
         fail_count = 0
@@ -492,6 +1011,9 @@ def run(ctx) -> Dict[str, Any]:
                 volume=order["volume"],
                 price=order["price"],
                 order_type=order.get("order_type", "limit"),
+                # 建仓豁免上下文（2026-08-31）：由 sync_positions 写入；
+                # 缺省 None 时退回修复前的严格判据（不影响其他调用方）。
+                target_value=order.get("target_value"),
             )
             if result.get("success"):
                 success_count += 1
@@ -512,8 +1034,10 @@ def run(ctx) -> Dict[str, Any]:
                 "orders_failed": fail_count,
                 "account_snapshot": account_snapshot,
                 "mode": mode,
+                # W7：本轮 run_id —— 成交记录落账时携带同一个值，归因据此算"本轮新增 N 笔"
+                "run_id": getattr(executor, "run_id", resolve_run_id(getattr(ctx, "task_id", ""))),
             },
-            "error": ""
+            "error": "",
         }
 
     except Exception as e:
@@ -524,364 +1048,92 @@ def run(ctx) -> Dict[str, Any]:
 # ============================================================================
 # LIVE 模式入口
 # ============================================================================
-
-def _load_reports_engine_modules():
-    """动态加载 reports-engine scripts 模块（运行时加载，避免硬依赖）
-
-    注意: 会覆盖 sys.modules["scripts"] 指向 reports-engine。
-    但 engine.py 顶层 import 已完成，不影响已绑定的变量。
-    """
-    import importlib.util as ilu
-    from unittest import mock
-
-    # 定位 reports-engine/scripts 目录
-    engine_dir = os.path.dirname(os.path.abspath(__file__))
-    skills_dir = os.path.dirname(engine_dir)
-    reports_scripts = os.path.join(skills_dir, "reports-engine", "scripts")
-
-    if not os.path.isdir(reports_scripts):
-        logger.warning(f"reports-engine 目录不存在: {reports_scripts}")
-        return None
-
-    # 清理旧 scripts 模块
-    for key in list(sys.modules.keys()):
-        if key == "scripts" or key.startswith("scripts."):
-            sys.modules.pop(key, None)
-
-    # mock 可选依赖
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
-        if _m not in sys.modules:
-            sys.modules[_m] = mock.MagicMock()
-
-    # 加载 reports-engine scripts 包
-    init_py = os.path.join(reports_scripts, "__init__.py")
-    if not os.path.exists(init_py):
-        logger.warning("reports-engine scripts/__init__.py 不存在")
-        return None
-
-    spec = ilu.spec_from_file_location(
-        "scripts", init_py,
-        submodule_search_locations=[reports_scripts],
-    )
-    pkg = ilu.module_from_spec(spec)
-    sys.modules["scripts"] = pkg
-    spec.loader.exec_module(pkg)
-
-    # 加载所需子模块
-    module_specs = [
-        ("scripts.config", os.path.join(reports_scripts, "config.py")),
-        ("scripts.cross_engine_adapter", os.path.join(reports_scripts, "cross_engine_adapter.py")),
-        ("scripts.status_server", os.path.join(reports_scripts, "status_server.py")),
-        ("scripts.renderers.svg_components", os.path.join(reports_scripts, "renderers", "svg_components.py")),
-        ("scripts.templates.portfolio_charts_p1p2", os.path.join(reports_scripts, "templates", "portfolio_charts_p1p2.py")),
-        ("scripts.templates.execution_charts_p1p2", os.path.join(reports_scripts, "templates", "execution_charts_p1p2.py")),
-        ("scripts.templates.live_polling", os.path.join(reports_scripts, "templates", "live_polling.py")),
-        ("scripts.templates.portfolio_report", os.path.join(reports_scripts, "templates", "portfolio_report.py")),
-        ("scripts.templates.execution_report", os.path.join(reports_scripts, "templates", "execution_report.py")),
-    ]
-    for mod_name, mod_path in module_specs:
-        if not os.path.exists(mod_path):
-            continue
-        spec = ilu.spec_from_file_location(mod_name, mod_path)
-        mod = ilu.module_from_spec(spec)
-        sys.modules[mod_name] = mod
-        spec.loader.exec_module(mod)
-    return True
-
-
-def _generate_live_report_html(monitor, audit_path, ledger_path, mode, backend,
-                               live_mode="http", snapshot_file="snapshot.js"):
-    """生成 LIVE 模式执行监控报告 HTML
-
-    设计（渲染收敛）：execution-monitor-engine 只负责"实时采集 + 触发"，
-    报告的渲染组装统一复用 reports-engine 插件的统一入口
-    ``scripts.templates.execution_report.build_execution_report``（插件 execution_report
-    与 LIVE 模式共用同一套模板 + 轮询能力，避免渲染组装逻辑在两端重复维护）。
-
-    参数:
-        monitor: LiveMonitor 实例（实时账户快照来源）
-        audit_path: 委托日志路径
-        ledger_path: 成交账本路径
-        mode: 交易模式 (paper/live)
-        backend: 交易后端 (paper/xtquant/gm)
-        live_mode: 数据传输方式 "http"（StatusServer）或 "jsonp"（snapshot.js 文件）
-        snapshot_file: JSONP 模式下 snapshot.js 的相对路径
-
-    返回:
-        完整的 HTML 字符串
-    """
-    if not _load_reports_engine_modules():
-        return (
-            "<html><body><h1>LIVE 模式（报告引擎不可用）</h1>"
-            "<p>reports-engine 未安装，仅提供 API 服务。</p></body></html>"
-        )
-
-    try:
-        from scripts.templates.execution_report import (
-            build_execution_report,
-            load_trade_log,
-        )
-
-        # ── 实时采集（保留 execution-monitor-engine 职责）：实时账户快照 + 委托日志 ──
-        account_snapshot = monitor.unified_account_snapshot()
-        loaded_trades = load_trade_log(audit_path)
-        orders_executed = sum(1 for t in loaded_trades if t.get("status") == "filled")
-        orders_failed = sum(1 for t in loaded_trades if t.get("status") == "rejected")
-
-        # 组装成插件统一入口 build_execution_report 所需的 execution_metadata
-        execution_metadata = {
-            "mode": mode,
-            "backend": backend,
-            "backend_available": True,
-            "account_snapshot": account_snapshot,
-            "orders_executed": orders_executed,
-            "orders_failed": orders_failed,
-        }
-
-        # ── 渲染：复用插件统一入口 build_execution_report（含 LIVE 轮询）──
-        # JSONP（推荐）用 snapshot.js 文件轮询（file:// 双击即看，无需 HTTP 服务器）。
-        # HTTP（原方案）由 build_execution_report 内部启动 StatusServer 提供实时 API。
-        return build_execution_report(
-            execution_metadata=execution_metadata,
-            audit_log_path=audit_path,
-            ledger_path=ledger_path,
-            include_p1=True,
-            include_p2=True,
-            enable_live_polling=True,
-            live_mode=live_mode,
-            live_snapshot_file=snapshot_file,
-            live_poll_interval=3,
-            serve_blocking=False,
-        )
-    except Exception as e:
-        logger.exception("生成 LIVE 报告 HTML 失败")
-        return f"<html><body><h1>LIVE 模式</h1><p>报告生成失败: {e}</p></body></html>"
+# 实现已于 2026-09-07 迁入 `scripts/live_trading.py`（R-EXEC 红线隔离层）。
+#
+# 为何只留薄包装而不是删掉：
+#   `run_live` 是既有对外 API（CLI/运维脚本可能引用）。删除属破坏性变更，
+#   且本次纪律明确「不删除任何文件、不改红线语义方向」——只收口代码位置。
+#
+# 为何用惰性 import：
+#   本文件**整体进入共享层 B 树**，而 `live_trading.py` **不进**。若顶层 import，
+#   B 树内 engine.py 将 ImportError，EXECUTION 阶段必挂（正是本次要修的问题）。
+#   惰性 import 使 B 树内调用 `run_live()` 返回明确错误而非崩溃——实盘能力在
+#   共享层本就不该可用，显式报错是正确行为（fail-closed）。
 
 
 def run_live(ctx, live_data_mode: str = "jsonp") -> Dict[str, Any]:
-    """LIVE 模式入口: 启动实时监控服务
+    """LIVE 模式入口: 启动实时监控服务。
 
-    将 LIVE 模式集成到 execution-monitor-engine 正式流程。
-    通过 Context 调用，符合引擎调用规范。
-
-    流程:
-    1. 根据 TRADE_MODE/TRADE_BACKEND 初始化执行器
-    2. 创建 LiveMonitor 统一数据格式
-    3. 写入数据产物（account_state.json / trade_log.jsonl / ledger.jsonl）
-    4. 动态加载 reports-engine 生成执行监控 HTML 报告
-    5. 根据 live_data_mode 选择数据传输方式：
-       - "jsonp": 写 snapshot.js 文件，HTML 双击即看，无需 HTTP 服务器（推荐）
-       - "http": 启动 StatusServer 托管报告 + 提供 /api/snapshot 实时 API
-    6. 阻塞运行直到 Ctrl+C
-
-    参数:
-        ctx: Context 对象（兼容接口，LIVE 模式不强制要求 artifacts）
-        live_data_mode: 数据传输方式 "jsonp"（默认）或 "http"
-
-    返回:
-        {"success": bool, "port": int, "error": str, "report_path": str}
+    实现位于 `scripts/live_trading.py`（实盘代码红线隔离层，不进共享层）。
+    本函数为薄包装，仅做惰性委派；共享层内缺少该模块时返回明确错误。
     """
     try:
-        os.makedirs(EXECUTION_DIR, exist_ok=True)
+        from scripts.live_trading import run_live as _impl
 
-        mode = TRADE_MODE
-        backend = TRADE_BACKEND
+        return _impl(ctx, live_data_mode=live_data_mode)
+    except ImportError as e:
+        return {
+            "success": False,
+            "port": 0,
+            "error": (
+                f"实盘能力不可用：未找到 scripts/live_trading.py（{e}）。"
+                "共享层（B 树）按 R-EXEC 红线不含实盘交易代码，如需实盘请使用内部权威源 A 树。"
+            ),
+            "report_path": "",
+        }
 
-        # 1. 初始化执行器
-        if mode == "paper":
-            executor = PaperExecutor()
-            executor.load_state()
-        elif mode == "live":
-            if backend == "xtquant":
-                from scripts.adapters.xtquant_adapter import XtQuantExecutor
-                executor = XtQuantExecutor()
-                if not executor.connect():
-                    return {"success": False, "port": 0,
-                            "error": "xtquant 连接失败,请检查 XTQUANT_PATH/XTQUANT_ACCOUNT 配置及客户端运行状态"}
-            elif backend == "gm":
-                from scripts.adapters.gm_adapter import GMExecutor
-                executor = GMExecutor()
-                if not executor._try_connect():
-                    # gm 连接失败时降级到 PaperExecutor，保证 LIVE 监控流程不中断
-                    logger.warning(
-                        "掘金终端连接失败，降级到模拟交易模式(PaperExecutor)。"
-                        "如需实盘，请检查 GM_TOKEN/GM_ACCOUNT_ID、掘金终端登录状态及账户实盘交易权限。"
-                    )
-                    executor = PaperExecutor()
-                    executor.load_state()
-                    mode = "paper"  # 降级标记
-            else:
-                return {"success": False, "port": 0, "error": f"不支持的后端: {backend}"}
-        else:
-            return {"success": False, "port": 0, "error": f"未知模式: {mode}"}
 
-        # 2. 创建 LiveMonitor
-        from scripts.live_monitor import LiveMonitor
-        monitor = LiveMonitor(executor)
+def _build_live_order_summary(orders: list, prices: dict, account: dict, backend: str = "") -> str:
+    """实盘下单摘要（P0-B/High-4）——**兼容别名**，实现在 scripts/live_trading.py。
 
-        # 3. 写入数据产物
-        paths = monitor.write_artifacts(EXECUTION_DIR)
+    为何保留本别名（而非直接删）：
+      `tests/execution_monitor_engine/test_p0b_live_guard.py` 等既有测试直接
+      以 `engine._build_live_order_summary(...)` 调用。实现虽已迁走，但**对外
+      契约**应保持——重写测试会掩盖「契约是否稳定」这一信息，且本次纪律要求
+      不删除既有能力（只收口代码位置）。
+    ⚠️ 惰性 import 是**必需**的：本文件进 B 树而 live_trading.py 不进，
+      顶层 import 会让 B 树 EXECUTION 阶段 ImportError。
+    """
+    from scripts.live_trading import _build_live_order_summary as _impl
 
-        # 4. 确定报告输出目录
-        _work_dir = os.environ.get("QUANT_WORK_DIR", "./workspace")
-        _report_dir = os.path.join(_work_dir, "reports")
-        os.makedirs(_report_dir, exist_ok=True)
+    return _impl(orders, prices, account, backend=backend)
 
-        if live_data_mode == "jsonp":
-            # ── JSONP 模式：写 snapshot.js 文件，HTML 双击即看 ──
-            # LIVE 报告独立子目录，避免污染静态报告
-            live_dir = os.path.join(_report_dir, "live")
-            os.makedirs(live_dir, exist_ok=True)
-            snapshot_path = os.path.join(live_dir, "snapshot.js")
 
-            # 首次写入 snapshot.js
-            monitor.write_jsonp_snapshot(snapshot_path)
+def _live_confirm_granted() -> bool:
+    """实盘下单确认判定（P0-B/High-4）——**兼容别名**，实现在 scripts/live_trading.py。
 
-            # 生成 LIVE 报告 HTML（使用 JSONP 轮询脚本）
-            report_html = _generate_live_report_html(
-                monitor=monitor,
-                audit_path=paths["audit_path"],
-                ledger_path=paths["ledger_path"],
-                mode=mode,
-                backend=backend,
-                live_mode="jsonp",
-                snapshot_file="snapshot.js",
-            )
+    存在理由同 `_build_live_order_summary`（既有对外契约 + 惰性 import 必需）。
+    """
+    from scripts.live_trading import _live_confirm_granted as _impl
 
-            # 写入 execution_live.html
-            html_path = os.path.join(live_dir, "execution_live.html")
-            with open(html_path, "w", encoding="utf-8") as f:
-                f.write(report_html)
-            logger.info(f"LIVE 报告已生成（JSONP 模式）: {html_path}")
-
-            # 更新报告门户 manifest
-            try:
-                import importlib.util as ilu
-                _reports_scripts = os.path.join(
-                    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "reports-engine", "scripts"
-                )
-                portal_spec = ilu.spec_from_file_location(
-                    "report_portal",
-                    os.path.join(_reports_scripts, "report_portal.py")
-                )
-                portal_mod = ilu.module_from_spec(portal_spec)
-                portal_spec.loader.exec_module(portal_mod)
-
-                portal_mod.upsert_report(
-                    report_dir=_report_dir,
-                    report_type="execution_live",
-                    file_path=html_path,
-                    task_id=ctx.task_id if hasattr(ctx, 'task_id') else "",
-                    live=True,
-                    backend=backend,
-                    snapshot_file="live/snapshot.js",
-                )
-                portal_mod.generate_portal(_report_dir)
-            except Exception as e:
-                logger.warning(f"更新报告门户失败（不阻断）: {e}")
-
-            print(f"\n{'='*60}")
-            print(f"LIVE 实盘报告已就绪 ({backend} · JSONP 模式)")
-            print(f"双击打开 HTML 文件即可查看实时数据:")
-            print(f"  {html_path}")
-            print(f"门户页:")
-            print(f"  {os.path.join(_report_dir, 'index.html')}")
-            print(f"数据来源: {backend} 实时接口（每 3 秒自动刷新 snapshot.js）")
-            print(f"按 Ctrl+C 退出服务")
-            print(f"{'='*60}\n", flush=True)
-
-            # 6. 阻塞循环：定时写 snapshot.js
-            # GAP 修复：每 60 次循环（约 3 分钟）追加一次 ledger，
-            # 让 LIVE 模式下 ledger.jsonl 随实时成交增长，绩效归因可拿到新交易。
-            _ledger_tick = 0
-            _ledger_interval = max(int(os.environ.get("QUANT_LEDGER_APPEND_TICKS", "60")), 1)
-            try:
-                while True:
-                    time.sleep(3)
-                    monitor.write_jsonp_snapshot(snapshot_path)
-                    _ledger_tick += 1
-                    if _ledger_tick % _ledger_interval == 0:
-                        try:
-                            monitor.write_artifacts(EXECUTION_DIR)
-                            logger.info(f"LIVE ledger 已周期追加（tick={_ledger_tick}）")
-                        except Exception as e:
-                            logger.warning(f"LIVE ledger 周期追加失败（不阻断）: {e}")
-            except KeyboardInterrupt:
-                print("\n服务已停止")
-                return {"success": True, "port": 0, "error": "",
-                        "report_path": html_path}
-
-        else:
-            # ── HTTP 模式：由 build_execution_report 内部启动 StatusServer 托管报告 ──
-            report_html = _generate_live_report_html(
-                monitor=monitor,
-                audit_path=paths["audit_path"],
-                ledger_path=paths["ledger_path"],
-                mode=mode,
-                backend=backend,
-            )
-
-            # build_execution_report 的 HTTP 模式已在内部启动 StatusServer 并生成
-            # 含真实端口轮询脚本的 HTML（不再需要二次启动 / 占位端口替换）。
-            # 从 HTML 中提取实际端口（形如 http://127.0.0.1:{port} 或 :{port}/）。
-            import re as _re
-            port = 0
-            m = _re.search(r"127\.0\.0\.1:(\d+)", report_html)
-            if m:
-                port = int(m.group(1))
-
-            # 写端口文件
-            port_file = os.path.join(os.path.dirname(EXECUTION_DIR), ".live_port")
-            with open(port_file, "w") as f:
-                f.write(str(port))
-
-            print(f"\n{'='*60}")
-            print(f"LIVE 实盘报告已就绪 ({backend} · HTTP 模式)，请用浏览器访问:")
-            print(f"  http://127.0.0.1:{port}/")
-            print(f"数据来源: {backend} 实时接口（每 3 秒自动刷新）")
-            print(f"按 Ctrl+C 退出服务")
-            print(f"{'='*60}\n", flush=True)
-
-            # 6. 阻塞运行：StatusServer 由 build_execution_report 内部启动为守护线程，
-            # 此处保持主线程存活直到 Ctrl+C。
-            try:
-                while True:
-                    time.sleep(3)
-                    # 实时刷新 account_state.json，供 StatusServer 的 /api/snapshot 返回最新快照
-                    try:
-                        monitor.write_artifacts(EXECUTION_DIR)
-                    except Exception as e:
-                        logger.warning(f"HTTP LIVE 刷新账本失败（不阻断）: {e}")
-            except KeyboardInterrupt:
-                print("\n服务已停止")
-
-            return {"success": True, "port": port, "error": "",
-                    "report_path": ""}
-
-    except Exception as e:
-        logger.exception("LIVE 模式启动失败")
-        return {"success": False, "port": 0, "error": str(e), "report_path": ""}
+    return _impl()
 
 
 if __name__ == "__main__":
+    # R5：调试入口的工作目录解析，改用与生产链路同一的单一事实源
+    # （scripts/atomic_io.resolve_work_dir）。原实现硬编码 "./workspace"，
+    # 与 QUANT_WORK_DIR 脱钩——虽仅影响调试路径（非生产），但会让
+    # 「本地调试正常、生产异常」这类问题难以复现。
+    def _wdj(subdir: str, filename: str) -> str:
+
+        from scripts.atomic_io import load_atomic_io
+
+        return os.path.join(load_atomic_io().resolve_under_work_dir(subdir), filename)
+
     import sys
+
     if len(sys.argv) > 1:
-        with open(sys.argv[1], 'r', encoding='utf-8') as f:
+        with open(sys.argv[1], encoding="utf-8") as f:
             ctx_dict = json.load(f)
         from scripts.context import Context
+
         ctx = Context.from_dict(ctx_dict)
     else:
         from scripts.context import Context
-        ctx = Context(
-            task_id="test_execution",
-            stock_pool=[],
-            start_date="2024-01-01",
-            end_date="2024-12-31"
-        )
-        ctx.update_artifact("PORTFOLIO", "./workspace/portfolio/portfolio_weights.json")
-        ctx.update_artifact("DATA", "./workspace/data/cleaned_data.parquet")
+
+        ctx = Context(task_id="test_execution", stock_pool=[], start_date="2024-01-01", end_date="2024-12-31")
+        ctx.update_artifact("PORTFOLIO", _wdj("portfolio", "portfolio_weights.json"))
+        ctx.update_artifact("DATA", _wdj("data", "cleaned_data.parquet"))
 
     result = run(ctx)
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))

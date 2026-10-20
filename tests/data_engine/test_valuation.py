@@ -10,6 +10,7 @@
 
 合成数据：5 年月度 PE 数据（60 个观测点），值已知 → 百分位可手算。
 """
+
 from __future__ import annotations
 
 import os
@@ -45,6 +46,7 @@ def _load_valuation_module():
 # 合成数据构造器
 # ============================================================================
 
+
 def _make_monthly_pe_history(
     stock_code: str,
     pe_values: list[float],
@@ -58,11 +60,13 @@ def _make_monthly_pe_history(
         start: 起始月份末
     """
     dates = pd.date_range(start, periods=len(pe_values), freq="ME")
-    return pd.DataFrame({
-        "code": stock_code,
-        "date": dates,
-        "pe_ttm": pe_values,
-    })
+    return pd.DataFrame(
+        {
+            "code": stock_code,
+            "date": dates,
+            "pe_ttm": pe_values,
+        }
+    )
 
 
 def _make_monthly_multi_metric_history(
@@ -74,19 +78,22 @@ def _make_monthly_multi_metric_history(
     """构造 4 指标月频历史数据（pe_ttm / pb / ps_ttm / dv_ratio）。"""
     rng = np.random.RandomState(seed)
     dates = pd.date_range(start, periods=n_months, freq="ME")
-    return pd.DataFrame({
-        "code": stock_code,
-        "date": dates,
-        "pe_ttm": rng.uniform(8, 25, n_months).round(4),
-        "pb": rng.uniform(0.5, 3.0, n_months).round(4),
-        "ps_ttm": rng.uniform(0.3, 5.0, n_months).round(4),
-        "dv_ratio": rng.uniform(0.0, 5.0, n_months).round(4),
-    })
+    return pd.DataFrame(
+        {
+            "code": stock_code,
+            "date": dates,
+            "pe_ttm": rng.uniform(8, 25, n_months).round(4),
+            "pb": rng.uniform(0.5, 3.0, n_months).round(4),
+            "ps_ttm": rng.uniform(0.3, 5.0, n_months).round(4),
+            "dv_ratio": rng.uniform(0.0, 5.0, n_months).round(4),
+        }
+    )
 
 
 # ============================================================================
 # 单元测试
 # ============================================================================
+
 
 @pytest.mark.skill_data_engine
 @pytest.mark.unit
@@ -235,9 +242,7 @@ class TestCalculatePercentile:
         mod = _load_valuation_module()
         analyzer = mod.ValuationAnalyzer()
 
-        result = analyzer.calculate_percentile(
-            "000001.SZ", "pe_ttm", pd.DataFrame(), years=5
-        )
+        result = analyzer.calculate_percentile("000001.SZ", "pe_ttm", pd.DataFrame(), years=5)
         assert result["verdict"] == "无数据"
         assert result["percentile"] is None
         assert result["samples"] == 0
@@ -247,9 +252,7 @@ class TestCalculatePercentile:
         mod = _load_valuation_module()
         analyzer = mod.ValuationAnalyzer()
 
-        result = analyzer.calculate_percentile(
-            "000001.SZ", "pe_ttm", None, years=5
-        )
+        result = analyzer.calculate_percentile("000001.SZ", "pe_ttm", None, years=5)
         assert result["verdict"] == "无数据"
 
     def test_all_nan_data_returns_no_data(self):
@@ -258,11 +261,13 @@ class TestCalculatePercentile:
         analyzer = mod.ValuationAnalyzer()
 
         dates = pd.date_range("2019-01-31", periods=12, freq="ME")
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            "pe_ttm": [np.nan] * 12,
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                "pe_ttm": [np.nan] * 12,
+            }
+        )
         result = analyzer.calculate_percentile("000001.SZ", "pe_ttm", df, years=5)
         assert result["verdict"] == "无数据"
         assert result["samples"] == 0
@@ -282,11 +287,13 @@ class TestCalculatePercentile:
         analyzer = mod.ValuationAnalyzer()
 
         dates = pd.date_range("2019-01-31", periods=12, freq="ME")
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            # 故意没有 pe_ttm 列
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                # 故意没有 pe_ttm 列
+            }
+        )
         result = analyzer.calculate_percentile("000001.SZ", "pe_ttm", df, years=5)
         assert result["verdict"] == "无数据"
 
@@ -314,9 +321,7 @@ class TestBatchPercentile:
             frames.append(_make_monthly_pe_history(code, pe_values))
         df = pd.concat(frames, ignore_index=True)
 
-        result = analyzer.batch_percentile(
-            ["000001.SZ", "600000.SH", "000002.SZ"], "pe_ttm", df, years=5
-        )
+        result = analyzer.batch_percentile(["000001.SZ", "600000.SH", "000002.SZ"], "pe_ttm", df, years=5)
 
         assert isinstance(result, pd.DataFrame)
         assert len(result) == 3
@@ -359,7 +364,11 @@ class TestCompareValuation:
             assert 0.0 <= result["score"] <= 100.0
         # overall_verdict 应为已知枚举
         assert result["overall_verdict"] in (
-            "估值偏低", "估值合理偏低", "估值合理偏高", "估值偏高", "无数据",
+            "估值偏低",
+            "估值合理偏低",
+            "估值合理偏高",
+            "估值偏高",
+            "无数据",
         )
 
     def test_compare_with_low_pe_high_dv_is_undervalued(self):
@@ -378,14 +387,16 @@ class TestCompareValuation:
         ps_vals = rng.uniform(1.0, 4.0, n - 1).tolist() + [0.3]
         # dv_ratio: 最新为最大（8）；其余 0..3
         dv_vals = rng.uniform(0, 3, n - 1).tolist() + [8.0]
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            "pe_ttm": pe_vals,
-            "pb": pb_vals,
-            "ps_ttm": ps_vals,
-            "dv_ratio": dv_vals,
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                "pe_ttm": pe_vals,
+                "pb": pb_vals,
+                "ps_ttm": ps_vals,
+                "dv_ratio": dv_vals,
+            }
+        )
 
         result = analyzer.compare_valuation("000001.SZ", df)
 
@@ -420,14 +431,16 @@ class TestCompareValuation:
 
         n = 12
         dates = pd.date_range("2019-01-31", periods=n, freq="ME")
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            "pe_ttm": [np.nan] * n,
-            "pb": [np.nan] * n,
-            "ps_ttm": [np.nan] * n,
-            "dv_ratio": [np.nan] * n,
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                "pe_ttm": [np.nan] * n,
+                "pb": [np.nan] * n,
+                "ps_ttm": [np.nan] * n,
+                "dv_ratio": [np.nan] * n,
+            }
+        )
         result = analyzer.compare_valuation("000001.SZ", df)
         assert result["overall_verdict"] == "无数据"
         assert result["score"] is None
@@ -439,11 +452,13 @@ class TestCompareValuation:
 
         n = 12
         dates = pd.date_range("2019-01-31", periods=n, freq="ME")
-        df = pd.DataFrame({
-            "code": "000001.SZ",
-            "date": dates,
-            # 没有任何 pe_ttm/pb/ps_ttm/dv_ratio 列
-        })
+        df = pd.DataFrame(
+            {
+                "code": "000001.SZ",
+                "date": dates,
+                # 没有任何 pe_ttm/pb/ps_ttm/dv_ratio 列
+            }
+        )
         result = analyzer.compare_valuation("000001.SZ", df)
         assert result["overall_verdict"] == "无数据"
 

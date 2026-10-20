@@ -9,6 +9,7 @@
 - 有产物时返回 success=True + artifact_path + 必需 metadata 字段
 - 不抛异常（数据缺失容错）
 """
+
 from __future__ import annotations
 
 import json
@@ -50,15 +51,15 @@ def _load_reports_engine_module():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
         sys.modules["scripts"] = pkg
         spec.loader.exec_module(pkg)
 
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 

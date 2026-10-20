@@ -2,8 +2,11 @@
 迅投miniQMT (xtquant) 交易执行适配器
 对接迅投交易终端，支持A股实盘及仿真交易
 """
+
+from __future__ import annotations
+
 import logging
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Any
 import pandas as pd
 
 from ..base.base_executor import BaseExecutor
@@ -40,6 +43,7 @@ class XtQuantExecutor(BaseExecutor):
         path = path or XTQUANT_PATH
         try:
             from xtquant import xtdata
+
             xtdata.connect()
         except ImportError:
             self._logger.error("xtquant 未安装")
@@ -53,6 +57,7 @@ class XtQuantExecutor(BaseExecutor):
         try:
             from xtquant.xttrader import XtQuantTrader
             from xtquant.xttype import StockAccount
+
             self._xt_trader = XtQuantTrader(path, session_id)
             account_id = XTQUANT_ACCOUNT or ""
             self._acc = StockAccount(account_id, "STOCK")
@@ -101,13 +106,57 @@ class XtQuantExecutor(BaseExecutor):
             self._logger.error(f"查询账户失败: {e}")
             return {}
 
+    def get_quotes(self, codes: List[str]) -> Dict[str, Dict[str, float]]:
+        """实时行情快照（xtdata 全推快照）。
+
+        P0-B/Critical-2：live 下单取价唯一来源。取不到返回空 dict，由引擎层
+        fail-closed 拒单——不臆造价格、不回落历史收盘价。
+
+        字段口径（xtdata.get_full_tick 返回 ticks[code] 字典）：
+          lastPrice  最新价
+          open/high/low   当日开高低
+          lastClose  昨收（涨跌停判定基准）
+          volume     当日累计成交量（0 视为无成交/停牌）
+          amount     当日累计成交额
+        """
+        if not self._ensure_connected() or not codes:
+            return {}
+        try:
+            from xtquant import xtdata
+        except ImportError:
+            self._logger.error("xtquant 未安装，无法获取实时行情")
+            return {}
+
+        try:
+            ticks = xtdata.get_full_tick(codes) or {}
+        except Exception as e:  # noqa: BLE001 - 行情通道异常须降级为空而非抛出
+            self._logger.error(f"获取实时行情失败: {e}")
+            return {}
+
+        quotes: Dict[str, Dict[str, float]] = {}
+        for code in codes:
+            t = ticks.get(code)
+            if not t:
+                continue
+            last = float(t.get("lastPrice") or 0)
+            pre_close = float(t.get("lastClose") or 0)
+            vol = float(t.get("volume") or 0)
+            quotes[code] = {
+                "last": last,
+                "open": float(t.get("open") or 0),
+                "high": float(t.get("high") or 0),
+                "low": float(t.get("low") or 0),
+                "pre_close": pre_close,
+                "volume": vol,
+                "amount": float(t.get("amount") or 0),
+                # 无成交（volume=0）或最新价为 0 → 判定不可交易（停牌/未开盘等），
+                # 引擎层据此拒单。宁可拒单也不用一个可能是 0 或失真的价去算手数。
+                "paused": bool(vol <= 0 or last <= 0),
+            }
+        return quotes
+
     def send_order(
-        self,
-        code: str,
-        side: str,
-        volume: int,
-        price: Optional[float] = None,
-        order_type: str = "limit"
+        self, code: str, side: str, volume: int, price: float | None = None, order_type: str = "limit"
     ) -> Dict[str, Any]:
         """
         发送订单
@@ -125,8 +174,9 @@ class XtQuantExecutor(BaseExecutor):
         if not self._ensure_connected():
             return {"success": False, "error": "miniQMT 未连接"}
 
+        order_price = price if price is not None else 0
         # 硬风控：下单频率 + 单笔金额占比（实盘下单前必须过闸，拒单直接返回）
-        guard = self._live_risk_guard(code, volume, price)
+        guard = self._live_risk_guard(code, volume, order_price)
         if guard is not None:
             self._logger.warning(f"miniQMT 订单被硬风控拦截: {guard['error']}")
             return guard
@@ -137,8 +187,6 @@ class XtQuantExecutor(BaseExecutor):
             xt_side = STOCK_BUY if side.lower() == "buy" else STOCK_SELL
             xt_price_type = LATEST_PRICE if order_type == "market" else FIX_PRICE
 
-            order_price = price if price is not None else 0
-
             seq = self._xt_trader.order_stock(
                 account=self._acc,
                 stock_code=code,
@@ -147,7 +195,7 @@ class XtQuantExecutor(BaseExecutor):
                 price_type=xt_price_type,
                 price=order_price,
                 strategy_name="quant_agent",
-                order_remark="agent auto order"
+                order_remark="agent auto order",
             )
 
             return {
@@ -170,8 +218,7 @@ class XtQuantExecutor(BaseExecutor):
         try:
             seq = int(order_id)
             result = self._xt_trader.cancel_order_stock(self._acc, seq)
-            return {"success": result == 0, "order_id": order_id,
-                    "status": "cancelled" if result == 0 else "failed"}
+            return {"success": result == 0, "order_id": order_id, "status": "cancelled" if result == 0 else "failed"}
         except Exception as e:
             self._logger.error(f"撤单失败 {order_id}: {e}")
             return {"success": False, "order_id": order_id, "error": str(e)}
@@ -186,23 +233,21 @@ class XtQuantExecutor(BaseExecutor):
                 return pd.DataFrame(columns=["code", "volume", "available_volume", "avg_cost", "market_value"])
             data = []
             for pos in positions:
-                data.append({
-                    "code": pos.stock_code,
-                    "volume": pos.volume,
-                    "available_volume": pos.can_use_volume,
-                    "avg_cost": pos.avg_price,
-                    "market_value": pos.market_value,
-                })
+                data.append(
+                    {
+                        "code": pos.stock_code,
+                        "volume": pos.volume,
+                        "available_volume": pos.can_use_volume,
+                        "avg_cost": pos.avg_price,
+                        "market_value": pos.market_value,
+                    }
+                )
             return pd.DataFrame(data)
         except Exception as e:
             self._logger.error(f"查询持仓失败: {e}")
             return pd.DataFrame(columns=["code", "volume", "available_volume", "avg_cost", "market_value"])
 
-    def sync_positions(
-        self,
-        target_weights: Dict[str, float],
-        prices: Dict[str, float]
-    ) -> List[Dict]:
+    def sync_positions(self, target_weights: Dict[str, float], prices: Dict[str, float]) -> List[Dict]:
         """
         同步目标仓位
 
@@ -226,10 +271,9 @@ class XtQuantExecutor(BaseExecutor):
 
             current_positions = self.query_positions()
             if not current_positions.empty:
-                current_holdings = dict(zip(
-                    current_positions["code"],
-                    current_positions["available_volume"]
-                ))
+                current_holdings = dict(
+                    zip(current_positions["code"], current_positions["available_volume"], strict=False)
+                )
             else:
                 current_holdings = {}
 
@@ -247,14 +291,16 @@ class XtQuantExecutor(BaseExecutor):
                 side = "buy" if diff > 0 else "sell"
                 volume = abs(diff)
 
-                orders.append({
-                    "code": code,
-                    "side": side,
-                    "volume": volume,
-                    "price": price,
-                    "target_weight": target_weight,
-                    "order_type": "limit",
-                })
+                orders.append(
+                    {
+                        "code": code,
+                        "side": side,
+                        "volume": volume,
+                        "price": price,
+                        "target_weight": target_weight,
+                        "order_type": "limit",
+                    }
+                )
 
             self._logger.info(f"生成 {len(orders)} 笔调仓订单")
             return orders
@@ -275,23 +321,14 @@ class _XtQuantCallback:
 
     def on_stock_order(self, order):
         self._logger.info(
-            f"订单回报: {order.stock_code} "
-            f"状态={order.order_status} "
-            f"成交={order.traded_volume}/{order.order_volume}"
+            f"订单回报: {order.stock_code} 状态={order.order_status} 成交={order.traded_volume}/{order.order_volume}"
         )
 
     def on_stock_trade(self, trade):
-        self._logger.info(
-            f"成交回报: {trade.stock_code} "
-            f"价格={trade.traded_price} "
-            f"量={trade.traded_volume}"
-        )
+        self._logger.info(f"成交回报: {trade.stock_code} 价格={trade.traded_price} 量={trade.traded_volume}")
 
     def on_order_error(self, order_error):
-        self._logger.error(
-            f"订单错误: {order_error.order_id} "
-            f"错误={order_error.error_msg}"
-        )
+        self._logger.error(f"订单错误: {order_error.order_id} 错误={order_error.error_msg}")
 
     def on_cancel_error(self, cancel_error):
         self._logger.error(f"撤单错误: {cancel_error}")

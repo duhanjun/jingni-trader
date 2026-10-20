@@ -9,6 +9,7 @@
 注意：与原 ``factor_fusion`` 中内嵌的 ``rank().fillna(0.5)`` 行为一致，
 单独抽出便于在 Fusion 工序前统一处理 NaN。
 """
+
 from __future__ import annotations
 
 import logging
@@ -50,10 +51,7 @@ class FillnaProcessor(Processor):
             **kwargs,
         )
         if method not in ("rank_pct", "mean", "zero", "ffill"):
-            raise ValueError(
-                f"FillnaProcessor 不支持的 method: {method}"
-                f"（可选 rank_pct/mean/zero/ffill）"
-            )
+            raise ValueError(f"FillnaProcessor 不支持的 method: {method}（可选 rank_pct/mean/zero/ffill）")
         self.method = method
         self.fill_value = float(fill_value)
         self.factor_names = list(factor_names) if factor_names else None
@@ -61,8 +59,18 @@ class FillnaProcessor(Processor):
     def _infer_factor_names(self, df: pd.DataFrame) -> List[str]:
         if self.factor_names:
             return [f for f in self.factor_names if f in df.columns]
-        exclude = {"code", "date", "industry", "estimated_mv", "money_flow_raw",
-                   "ret_1d", "ret_5d", "ret_20d", "ret_60d", "turnover_5d"}
+        exclude = {
+            "code",
+            "date",
+            "industry",
+            "estimated_mv",
+            "money_flow_raw",
+            "ret_1d",
+            "ret_5d",
+            "ret_20d",
+            "ret_60d",
+            "turnover_5d",
+        }
         return [c for c in df.columns if c not in exclude]
 
     def __call__(self, df: pd.DataFrame, ctx: ProcessContext) -> pd.DataFrame:
@@ -79,16 +87,10 @@ class FillnaProcessor(Processor):
         if self.method == "rank_pct":
             for f in factors:
                 # 截面 rank 百分位，NaN 填充为中性值
-                result[f] = (
-                    result.groupby("date")[f]
-                    .transform(lambda x: x.rank(pct=True))
-                    .fillna(self.fill_value)
-                )
+                result[f] = result.groupby("date")[f].transform(lambda x: x.rank(pct=True)).fillna(self.fill_value)
         elif self.method == "mean":
             for f in factors:
-                result[f] = result.groupby("date")[f].transform(
-                    lambda x: x.fillna(x.mean())
-                )
+                result[f] = result.groupby("date")[f].transform(lambda x: x.fillna(x.mean()))
                 # 全 NaN 截面 fallback
                 result[f] = result[f].fillna(0.0)
         elif self.method == "zero":

@@ -15,6 +15,7 @@
 - 组合优化刷新默认重算并覆盖 weights.json、展示最新权重（不自动调仓）
 - 自动调仓需显式在 scheduler_config.json 开启 execute_after（默认 false）
 """
+
 import os
 import sys
 import json
@@ -29,8 +30,9 @@ from datetime import datetime, date, timedelta
 # 路径与日志
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
+while PROJECT_ROOT in sys.path:
+    sys.path.remove(PROJECT_ROOT)
+sys.path.insert(0, PROJECT_ROOT)  # 先移除再置顶（syspath.shadowing 门禁处方：只判存在不保证优先）
 
 _work_dir = os.environ.get("QUANT_WORK_DIR", os.path.join(PROJECT_ROOT, "workspace"))
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scheduler_config.json")
@@ -50,7 +52,7 @@ DEFAULT_CONFIG = {
         "enabled": True,
         "hour": 9,
         "minute": 30,
-        "execute_after": False,   # 刷新后是否自动调仓（默认关闭）
+        "execute_after": False,  # 刷新后是否自动调仓（默认关闭）
     },
     "attribution_report": {
         "enabled": True,
@@ -65,7 +67,7 @@ DEFAULT_CONFIG = {
         "strategy_name": "ma20",
         "strategy_params": {},
         "data_sources": None,
-        "backend": "paper",       # paper / gm / xtquant
+        "backend": "paper",  # paper / gm / xtquant
     },
 }
 
@@ -75,7 +77,7 @@ def load_config() -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))  # 深拷贝默认值
     if os.path.exists(CONFIG_PATH):
         try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
                 user_cfg = json.load(f)
             _deep_merge(cfg, user_cfg)
         except Exception as e:
@@ -96,7 +98,28 @@ def _deep_merge(base: dict, override: dict) -> dict:
 # ---------------------------------------------------------------------------
 # 子引擎驱动（复用 master 引擎的 scripts 包切换机制）
 # ---------------------------------------------------------------------------
-from engine import _register_subskill_scripts, SKILL_MODULES  # noqa: E402
+def _load_master_engine():
+    """按 PROJECT_ROOT 绝对路径加载主调度器 engine（勿改回裸 `from engine import`）。
+
+    `engine` 是主调度器与各子技能 engine.py 的共享模块名（OPEN-2026-1010-01 同族）：
+    本模块若被「已跑过 run_pipeline 的进程」导入，sys.path 最前已被子技能目录占据，
+    裸导入会命中子技能引擎（无 _register_subskill_scripts）→ AttributeError。
+    已缓存的是主调度器实例时直接复用；否则按绝对路径加载并登记进共享槽位。
+    """
+    engine_path = os.path.join(PROJECT_ROOT, "engine.py")
+    cached = sys.modules.get("engine")
+    if cached is not None and os.path.abspath(getattr(cached, "__file__", "")) == os.path.abspath(engine_path):
+        return cached
+    spec = importlib.util.spec_from_file_location("engine", engine_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["engine"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_master_engine = _load_master_engine()
+_register_subskill_scripts = _master_engine._register_subskill_scripts
+SKILL_MODULES = _master_engine.SKILL_MODULES
 
 
 def run_stage(stage: str, ctx) -> dict:
@@ -121,6 +144,12 @@ def run_stage(stage: str, ctx) -> dict:
         artifact = result.get("artifact_path", "")
         if artifact:
             ctx.update_artifact(stage, artifact)
+        # 已知差异标注（OPEN-2026-0830-05）：此处为整键覆盖，未走主引擎的
+        # _merge_stage_metadata 合并——因本调度器的 stage 组合
+        # （DATA/FACTOR/PORTFOLIO/REPORT）**不含 BACKTEST**，而全 7 阶段中仅
+        # BACKTEST 存在 run() 内自声明 metadata 的模式，覆盖不会丢声明。
+        # ⚠️ 若将来给调度器新增 BACKTEST 阶段，必须同步接入 _merge_stage_metadata
+        # （否则会静默复现「自声明 metadata 被整键覆盖丢失」缺陷），届时按台账转 P1。
         ctx.metadata[stage] = result.get("metadata", {})
         logger.info(f"[{stage}] 成功，产物: {artifact}")
     else:
@@ -138,6 +167,7 @@ def _set_force_refresh(on: bool = True):
 def build_ctx(cfg: dict):
     """根据配置构造 Context。"""
     from scripts.context import Context
+
     c = cfg.get("ctx", {})
     today = date.today().isoformat()
     start_date = c.get("start_date") or _default_start_date()
@@ -164,6 +194,7 @@ def build_ctx(cfg: dict):
 def _default_start_date() -> str:
     """默认回溯 1 年。"""
     from datetime import timedelta
+
     return (date.today() - timedelta(days=365)).isoformat()
 
 
@@ -202,12 +233,21 @@ def refresh_portfolio(cfg: dict) -> dict:
 # ---------------------------------------------------------------------------
 # 绩效归因刷新任务
 # ---------------------------------------------------------------------------
-def refresh_attribution(cfg: dict) -> dict:
-    """绩效归因报告刷新：基于现有 ledger 重建归因报告。
+def daily_trading_review(cfg: dict) -> dict:
+    """每日交易复盘（W7 由 `refresh_attribution` 改名，旧名保留 alias）。
 
-    归因报告消费的是 EXECUTION 产生的 ledger.jsonl（由交易/LIVE 写入），
-    因此刷新时不需要重跑 DATA/FACTOR/EXECUTION，只需定位已有 ledger 并重新生成报告。
+    两个区块（§2.2）：
+      · 本轮成交明细（增量区）：本轮 run_id 的成交，N=0 时出中性声明「本轮无成交」；
+      · 账户累计归因（全量区）：照常呈现；与昨日**相同是正常的**（账户确实没变）。
+
+    归因消费的是 EXECUTION 产生的 ledger.jsonl（由交易/LIVE 写入），因此本任务
+    不重跑 DATA/FACTOR/EXECUTION，只定位已有 ledger 并重新生成报告。
     若 ledger 不存在，提示先执行模拟/实盘交易。
+
+    ⚠️ W7 前本任务**无条件声明 `orders_executed=0`**（它确实一笔未成交），
+    N2 据此 100% 跳过 —— 每日 15:00 空转（OPEN-2026-0831-31）。
+    W7 之后：本轮新增由**账本实际算出**（记录内 `run_id`），不再写死，
+    未跑 EXECUTION **不等于**降级（`degraded=False`），故不再空转。
     """
     logger.info("=== 开始绩效归因报告刷新 ===")
     ctx = build_ctx(cfg)
@@ -227,6 +267,23 @@ def refresh_attribution(cfg: dict) -> dict:
     # 从而定位到 execution_dir/ledger.jsonl。
     ctx.update_artifact("EXECUTION", execution_dir)
 
+    # W7（§5.7）：**必须**显式声明归因口径，且**不得**再写死 `orders_executed=0`。
+    #
+    # 旧实现无条件声明"本轮 0 成交"→ N2 100% skip → 每日 15:00 空转
+    # （OPEN-2026-0831-31）。W7 之后：
+    #   · `attribution_scope="account"`：定时任务要的是**账户全量复盘**；
+    #   · `run_id=ctx.task_id`（scheduler_YYYYmmdd_HHMMSS）：本轮新增由账本
+    #     按记录内 run_id **实际算出**，不写死；
+    #   · `degraded=False`：未跑 EXECUTION **不等于**降级——降级语义专指
+    #     "本轮数据不可信"，本任务只是不重新执行；声明 False 才不会被 N2 误拦。
+    # source 留痕便于排障与审计。
+    ctx.metadata["EXECUTION"] = {
+        "degraded": False,
+        "attribution_scope": "account",
+        "run_id": ctx.task_id,
+        "source": "scheduler",
+    }
+
     # 设置归因意图，REPORT 阶段生成绩效归因报告
     ctx.metadata["report_intent"] = "attribution"
     ctx.metadata["backend"] = cfg.get("ctx", {}).get("backend", "paper")
@@ -234,8 +291,35 @@ def refresh_attribution(cfg: dict) -> dict:
     if not r.get("success"):
         return {"success": False, "error": f"绩效归因报告生成失败: {r.get('error')}", "ctx": ctx}
 
-    logger.info("=== 绩效归因报告刷新完成 ===")
+    # W3：报告级 skipped 契约——**读而不判**。
+    # 正确的跳过 = success is True and artifact == "" and metadata["skipped"] is True。
+    # 只满足前两者属契约违约：记 WARN 不阻断（仍是 success，退出码 0）。
+    rmeta = r.get("metadata") or {}
+    if rmeta.get("skipped"):
+        logger.info(
+            "本轮无成交，按契约跳过绩效归因报告（skip_reason=%s）：%s",
+            rmeta.get("skip_reason", ""),
+            rmeta.get("skip_message", ""),
+        )
+        logger.info("=== 绩效归因报告刷新完成（本轮跳过，零产物）===")
+        return {"success": True, "skipped": True, "artifact": "", "ctx": ctx}
+
+    if not ctx.get_artifact("REPORT"):
+        logger.warning(
+            "绩效归因报告契约违约：阶段成功但零产物且未声明 skipped"
+            "（success=True, artifact='', skipped 缺失）→ 按跳过处理，不阻断"
+        )
+        return {"success": True, "skipped": True, "artifact": "", "ctx": ctx}
+
+    logger.info("=== 每日交易复盘完成 ===")
     return {"success": True, "artifact": ctx.get_artifact("REPORT"), "ctx": ctx}
+
+
+# W7（§2.2）：「刷新归因」这个名字**承诺内容每次会变**，而账户全量归因在当日
+# 无新成交时内容天然不变 —— 名字承诺变化、内容不变，用户读作"没刷新成功"。
+# 改名「每日交易复盘」后名字与内容一致。旧名保留为 alias（`--dry-run` 两个名字
+# 都可用），避免已存在的调用方/脚本一夜间失效。
+refresh_attribution = daily_trading_review
 
 
 # ---------------------------------------------------------------------------
@@ -245,8 +329,7 @@ def _next_run_time(hour: int, minute: int, now: datetime) -> datetime:
     """计算下一个触发时刻（每天 hour:minute，若今天已过则顺延到明天）。"""
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if target <= now:
-        target = (now + timedelta(days=1)).replace(
-            hour=hour, minute=minute, second=0, microsecond=0)
+        target = (now + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
     return target
 
 
@@ -262,7 +345,12 @@ def _schedule_daily(cfg: dict, name: str, hour: int, minute: int, run_fn, stop_e
         try:
             result = run_fn(cfg)
             if result.get("success"):
-                logger.info(f"[{name}] 刷新成功，产物: {result.get('artifact')}")
+                if result.get("skipped"):
+                    # W3：跳过不是失败——不记 error，否则每日 15:00 都会有一条
+                    # 刺眼的 ERROR，等于把"本轮无成交"伪装成故障（告警疲劳）。
+                    logger.info(f"[{name}] 刷新完成，本轮按契约跳过（无产物）")
+                else:
+                    logger.info(f"[{name}] 刷新成功，产物: {result.get('artifact')}")
             else:
                 logger.error(f"[{name}] 刷新失败: {result.get('error')}")
         except Exception as e:
@@ -280,8 +368,7 @@ def run_scheduler(cfg: dict):
     if pr.get("enabled", True):
         t = threading.Thread(
             target=_schedule_daily,
-            args=(cfg, "组合优化", pr.get("hour", 9), pr.get("minute", 30),
-                  refresh_portfolio, stop_event),
+            args=(cfg, "组合优化", pr.get("hour", 9), pr.get("minute", 30), refresh_portfolio, stop_event),
             daemon=True,
         )
         t.start()
@@ -290,8 +377,7 @@ def run_scheduler(cfg: dict):
     if ar.get("enabled", True):
         t = threading.Thread(
             target=_schedule_daily,
-            args=(cfg, "绩效归因", ar.get("hour", 15), ar.get("minute", 0),
-                  refresh_attribution, stop_event),
+            args=(cfg, "每日交易复盘", ar.get("hour", 15), ar.get("minute", 0), daily_trading_review, stop_event),
             daemon=True,
         )
         t.start()
@@ -315,28 +401,44 @@ def run_scheduler(cfg: dict):
 # ---------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description="组合优化/绩效归因报告定时刷新调度器")
-    parser.add_argument("--dry-run", choices=["portfolio", "attribution"],
-                        help="立即执行一次指定刷新（不进入常驻调度），用于验证")
+    parser.add_argument(
+        "--dry-run", choices=["portfolio", "attribution"], help="立即执行一次指定刷新（不进入常驻调度），用于验证"
+    )
     args = parser.parse_args()
 
     cfg = load_config()
 
     if args.dry_run == "portfolio":
         result = refresh_portfolio(cfg)
-        print("\n组合优化刷新结果:", json.dumps({
-            "success": result.get("success"),
-            "artifact": result.get("artifact"),
-            "error": result.get("error"),
-        }, ensure_ascii=False, indent=2))
+        print(
+            "\n组合优化刷新结果:",
+            json.dumps(
+                {
+                    "success": result.get("success"),
+                    "artifact": result.get("artifact"),
+                    "error": result.get("error"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+        )
         sys.exit(0 if result.get("success") else 1)
 
     if args.dry_run == "attribution":
-        result = refresh_attribution(cfg)
-        print("\n绩效归因刷新结果:", json.dumps({
-            "success": result.get("success"),
-            "artifact": result.get("artifact"),
-            "error": result.get("error"),
-        }, ensure_ascii=False, indent=2))
+        result = daily_trading_review(cfg)
+        print(
+            "\n每日交易复盘结果:",
+            json.dumps(
+                {
+                    "success": result.get("success"),
+                    "skipped": result.get("skipped", False),
+                    "artifact": result.get("artifact"),
+                    "error": result.get("error"),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+        )
         sys.exit(0 if result.get("success") else 1)
 
     run_scheduler(cfg)

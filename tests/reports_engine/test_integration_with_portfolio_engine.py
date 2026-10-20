@@ -10,13 +10,13 @@
 - portfolio-risk-engine 优化算法本身的正确性（由该引擎自己的测试覆盖）
 - 报告视觉样式（由人工评审）
 """
+
 from __future__ import annotations
 
 import json
 import os
 import sys
 import importlib.util as ilu
-import shutil
 from unittest import mock
 
 import numpy as np
@@ -32,8 +32,7 @@ PORTFOLIO_ENGINE_DIR = os.path.join(ROOT, "skills", "portfolio-risk-engine")
 def _load_portfolio_engine():
     """加载 portfolio-risk-engine 的 engine 模块（独立命名避免冲突）。"""
     # mock 重量级依赖
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
@@ -48,7 +47,8 @@ def _load_portfolio_engine():
 
     try:
         spec = ilu.spec_from_file_location(
-            "_portfolio_engine_integration", os.path.join(PORTFOLIO_ENGINE_DIR, "engine.py"),
+            "_portfolio_engine_integration",
+            os.path.join(PORTFOLIO_ENGINE_DIR, "engine.py"),
         )
         mod = ilu.module_from_spec(spec)
         sys.modules["_portfolio_engine_integration"] = mod
@@ -66,15 +66,15 @@ def _load_reports_portfolio_report():
             sys.modules.pop(key, None)
 
     # mock 依赖
-    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model",
-               "sklearn.ensemble", "sklearn.model_selection"):
+    for _m in ("talib", "pandas_ta", "sklearn", "sklearn.linear_model", "sklearn.ensemble", "sklearn.model_selection"):
         if _m not in sys.modules:
             sys.modules[_m] = mock.MagicMock()
 
     scripts_dir = REPORTS_SCRIPTS
     init_py = os.path.join(scripts_dir, "__init__.py")
     spec = ilu.spec_from_file_location(
-        "scripts", init_py,
+        "scripts",
+        init_py,
         submodule_search_locations=[scripts_dir],
     )
     pkg = ilu.module_from_spec(spec)
@@ -101,7 +101,7 @@ def _make_synthetic_data_parquet(tmp_path, n_assets: int = 5, n_days: int = 60):
     for code in codes:
         price = 10.0
         for d in dates:
-            price *= (1 + rng.normal(0.001, 0.02))
+            price *= 1 + rng.normal(0.001, 0.02)
             rows.append({"date": d, "code": code, "close": price})
     df = pd.DataFrame(rows)
     path = tmp_path / "data.parquet"

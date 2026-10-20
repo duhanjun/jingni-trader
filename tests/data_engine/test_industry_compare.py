@@ -7,6 +7,7 @@
 - _generate_insights：advantages / disadvantages 生成
 - 边界：行业内仅一只股票 / 缺少 industry 列 / 缺少 code 列
 """
+
 from __future__ import annotations
 
 import os
@@ -42,6 +43,7 @@ def _load_industry_compare_module():
 # 合成数据构造器
 # ============================================================================
 
+
 def _make_industry_financial_data(
     n_stocks: int = 10,
     industry: str = "银行",
@@ -61,33 +63,36 @@ def _make_industry_financial_data(
 
     # 让指标随 index 单调变化，便于断言排名
     idx = np.arange(n_stocks)
-    return pd.DataFrame({
-        "code": codes,
-        "industry": industry,
-        "name": names,
-        # 估值类：越低越好；index 越大 → pe 越大（越差）
-        "pe_ttm": (5.0 + idx * 1.5 + rng.uniform(-0.1, 0.1, n_stocks)).round(4),
-        "pb": (0.5 + idx * 0.2 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
-        "ps_ttm": (1.0 + idx * 0.3 + rng.uniform(-0.05, 0.05, n_stocks)).round(4),
-        "dv_ratio": (5.0 - idx * 0.3 + rng.uniform(-0.1, 0.1, n_stocks)).round(4),
-        # 基本面类：越高越好；index 越大 → roe 越大（越好）
-        "roe": (8.0 + idx * 1.2 + rng.uniform(-0.2, 0.2, n_stocks)).round(4),
-        "roa": (1.0 + idx * 0.2 + rng.uniform(-0.05, 0.05, n_stocks)).round(4),
-        "gross_margin": (20.0 + idx * 1.5 + rng.uniform(-0.3, 0.3, n_stocks)).round(4),
-        "net_margin": (5.0 + idx * 0.8 + rng.uniform(-0.2, 0.2, n_stocks)).round(4),
-        "revenue_growth": (5.0 + idx * 1.0 + rng.uniform(-0.3, 0.3, n_stocks)).round(4),
-        "profit_growth": (8.0 + idx * 1.5 + rng.uniform(-0.4, 0.4, n_stocks)).round(4),
-        # 越低越好：index 越大 → debt_ratio 越大（越差）
-        "debt_ratio": (30.0 + idx * 2.0 + rng.uniform(-0.5, 0.5, n_stocks)).round(4),
-        # 越高越好：index 越大 → current_ratio 越大（越好）
-        "current_ratio": (1.0 + idx * 0.1 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
-        "quick_ratio": (0.8 + idx * 0.08 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
-    })
+    return pd.DataFrame(
+        {
+            "code": codes,
+            "industry": industry,
+            "name": names,
+            # 估值类：越低越好；index 越大 → pe 越大（越差）
+            "pe_ttm": (5.0 + idx * 1.5 + rng.uniform(-0.1, 0.1, n_stocks)).round(4),
+            "pb": (0.5 + idx * 0.2 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
+            "ps_ttm": (1.0 + idx * 0.3 + rng.uniform(-0.05, 0.05, n_stocks)).round(4),
+            "dv_ratio": (5.0 - idx * 0.3 + rng.uniform(-0.1, 0.1, n_stocks)).round(4),
+            # 基本面类：越高越好；index 越大 → roe 越大（越好）
+            "roe": (8.0 + idx * 1.2 + rng.uniform(-0.2, 0.2, n_stocks)).round(4),
+            "roa": (1.0 + idx * 0.2 + rng.uniform(-0.05, 0.05, n_stocks)).round(4),
+            "gross_margin": (20.0 + idx * 1.5 + rng.uniform(-0.3, 0.3, n_stocks)).round(4),
+            "net_margin": (5.0 + idx * 0.8 + rng.uniform(-0.2, 0.2, n_stocks)).round(4),
+            "revenue_growth": (5.0 + idx * 1.0 + rng.uniform(-0.3, 0.3, n_stocks)).round(4),
+            "profit_growth": (8.0 + idx * 1.5 + rng.uniform(-0.4, 0.4, n_stocks)).round(4),
+            # 越低越好：index 越大 → debt_ratio 越大（越差）
+            "debt_ratio": (30.0 + idx * 2.0 + rng.uniform(-0.5, 0.5, n_stocks)).round(4),
+            # 越高越好：index 越大 → current_ratio 越大（越好）
+            "current_ratio": (1.0 + idx * 0.1 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
+            "quick_ratio": (0.8 + idx * 0.08 + rng.uniform(-0.02, 0.02, n_stocks)).round(4),
+        }
+    )
 
 
 # ============================================================================
 # 单元测试
 # ============================================================================
+
 
 @pytest.mark.skill_data_engine
 @pytest.mark.unit
@@ -103,8 +108,14 @@ class TestIndustryCompareBasic:
         result = comparator.compare("600000.SH", df)
 
         for field in (
-            "stock", "industry", "industry_avg", "stock_values",
-            "rankings", "advantages", "disadvantages", "summary",
+            "stock",
+            "industry",
+            "industry_avg",
+            "stock_values",
+            "rankings",
+            "advantages",
+            "disadvantages",
+            "summary",
         ):
             assert field in result, f"返回缺少字段: {field}"
         assert result["stock"] == "600000.SH"
@@ -201,10 +212,8 @@ class TestRankingsCorrectness:
         result = comparator.compare("600005.SH", df)
 
         for metric, info in result["rankings"].items():
-            assert 1 <= info["rank"] <= info["total"], \
-                f"{metric} rank={info['rank']} 超出 [1, {info['total']}]"
-            assert 0.0 <= info["percentile"] <= 100.0, \
-                f"{metric} percentile={info['percentile']} 超出 [0, 100]"
+            assert 1 <= info["rank"] <= info["total"], f"{metric} rank={info['rank']} 超出 [1, {info['total']}]"
+            assert 0.0 <= info["percentile"] <= 100.0, f"{metric} percentile={info['percentile']} 超出 [0, 100]"
 
 
 @pytest.mark.skill_data_engine
@@ -315,13 +324,17 @@ class TestEdgeCases:
         mod = _load_industry_compare_module()
         comparator = mod.IndustryComparator()
 
-        df = pd.DataFrame([{
-            "code": "000001.SZ",
-            "industry": "银行",
-            "name": "唯一银行",
-            "pe_ttm": 8.0,
-            "roe": 12.0,
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "code": "000001.SZ",
+                    "industry": "银行",
+                    "name": "唯一银行",
+                    "pe_ttm": 8.0,
+                    "roe": 12.0,
+                }
+            ]
+        )
         result = comparator.compare("000001.SZ", df)
 
         assert result["stock"] == "000001.SZ"
@@ -336,13 +349,17 @@ class TestEdgeCases:
         mod = _load_industry_compare_module()
         comparator = mod.IndustryComparator()
 
-        df = pd.DataFrame([{
-            "code": "000001.SZ",
-            "name": "股票1",
-            "pe_ttm": 8.0,
-            "roe": 12.0,
-            # 没有 industry 列
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "code": "000001.SZ",
+                    "name": "股票1",
+                    "pe_ttm": 8.0,
+                    "roe": 12.0,
+                    # 没有 industry 列
+                }
+            ]
+        )
         result = comparator.compare("000001.SZ", df)
 
         assert result["stock"] == "000001.SZ"
@@ -354,11 +371,15 @@ class TestEdgeCases:
         mod = _load_industry_compare_module()
         comparator = mod.IndustryComparator()
 
-        df = pd.DataFrame([{
-            "industry": "银行",
-            "pe_ttm": 8.0,
-            # 没有 code 列
-        }])
+        df = pd.DataFrame(
+            [
+                {
+                    "industry": "银行",
+                    "pe_ttm": 8.0,
+                    # 没有 code 列
+                }
+            ]
+        )
         result = comparator.compare("000001.SZ", df)
 
         assert result["stock"] == "000001.SZ"

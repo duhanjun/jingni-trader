@@ -1,8 +1,9 @@
 """
 因子计算器抽象基类
 """
+
 from abc import ABC, abstractmethod
-from typing import List, Dict, Optional
+from typing import List, Dict
 import pandas as pd
 
 

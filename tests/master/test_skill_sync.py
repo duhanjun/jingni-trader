@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timezone, timedelta
 from unittest import mock
@@ -189,8 +190,13 @@ class TestSyncAll:
         with open(os.path.join(skill_root, "skill-sync.yml"), encoding="utf-8") as f:
             meta_after = yaml.safe_load(f)
         assert meta_after["local_commit"] == local_sha, "skill_sync 不应自动修改 local_commit"
-        # 但 last_check 应该被更新
-        assert meta_after["last_check"] != ""
+        # 2026-08-30 起：版本控制口径的 skill-sync.yml **零改动**（含 last_check）。
+        # 原断言 `meta_after["last_check"] != ""` 已被下方 test_yml_untouched 取代并强化：
+        # 时间戳改写到旁路 runtime/skill_sync_state.json，运行不再污染版本控制。
+        assert meta_after["last_check"] == "", "skill-sync.yml 的 last_check 不得被运行期回写（会污染版本控制）"
+        # 节流时间戳应落在旁路状态文件
+        state_file = os.path.join(skill_root, "runtime", "skill_sync_state.json")
+        assert os.path.exists(state_file), "节流时间戳应写入 runtime/skill_sync_state.json"
 
     def test_failed_when_network_error(self, tmp_path, monkeypatch):
         """网络请求失败 → status=failed，不抛异常"""
@@ -259,8 +265,147 @@ class TestSyncAll:
         assert meta_after["repo"] == meta_before["repo"]
         assert meta_after["branch"] == meta_before["branch"]
         assert meta_after["protected_paths"] == ["workspace/", ".env"]
-        # 应该被更新的字段
-        assert meta_after["last_check"] != ""
+        # 2026-08-30 起：yml **整文件零改动**（含 last_check）——
+        # 「版本检查只更新 last_check」的旧语义已变更：
+        # 时间戳改写到旁路 runtime/skill_sync_state.json，
+        # 目的是消除「跑一次引擎脏一个版本控制文件」的运行即污染事故。
+        assert meta_before == meta_after, "skill-sync.yml 应完全不被改动（运行即污染版本控制的防回归断言）"
+        state_file = os.path.join(skill_root, "runtime", "skill_sync_state.json")
+        assert os.path.exists(state_file), "节流时间戳应写入 runtime/skill_sync_state.json"
+
+
+# ============================================================================
+# Part B2: 节流时间戳外置（2026-08-30）——「运行即污染版本控制」防回归
+# ============================================================================
+# 事故：MasterEngine.__init__ 每次实例化都调 sync_all()，原实现把 last_check
+# 写回 skill-sync.yml（纳入版本控制）→「跑一次引擎，脏一个版本控制文件」，
+# 已两次人工还原，且在并行作业下会污染他人 commit。
+#
+# 本组用例锁定三件事：
+#   1. yml 文件**字节级**零改动
+#   2. 节流时间戳确实落到 runtime/skill_sync_state.json
+#   3. **跨进程节流仍然生效**（若只做「不落盘」则此项必挂——
+#      这是选「旁路文件」而非「纯内存」方案的决定性理由）
+
+
+class TestThrottleStateExternalized:
+    """last_check 外置到 runtime/ 后的行为契约。"""
+
+    def _run_sync(self, tmp_path, monkeypatch, meta_overrides=None, http_result=None):
+        skill_root = str(tmp_path / "my_skill")
+        os.makedirs(skill_root, exist_ok=True)
+        meta = {
+            "repo": "duhanjun/test",
+            "branch": "main",
+            "local_commit": "oldsha123",
+            "last_check": "",
+            "update_policy": "auto",
+            "check_interval_hours": 24,
+        }
+        if meta_overrides:
+            meta.update(meta_overrides)
+        yml_path = os.path.join(skill_root, "skill-sync.yml")
+        with open(yml_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(meta, f, allow_unicode=True)
+
+        # 先记录写入前的**原始字节**，作为"零改动"的比对基线。
+        # 不用"重新 yaml.safe_dump 期望值"的方式：Windows 下文本文件写入会做
+        # \n → \r\n 转换，与内存序列化结果逐字节不同，会造成假失败。
+        with open(yml_path, "rb") as f:
+            before_bytes = f.read()
+
+        monkeypatch.setattr(
+            "scripts.skill_sync._http_get",
+            lambda url, timeout=15: json.dumps(
+                {"sha": "newsha456", "commit": {"committer": {"date": "2026-07-26T10:00:00Z"}}}
+            ).encode("utf-8"),
+        )
+        import scripts.skill_sync as ss
+
+        monkeypatch.setattr(ss, "_SYNC_DONE", False)
+        result = ss.sync_all(skill_root, force=True)
+        return skill_root, yml_path, result, ss, before_bytes
+
+    def test_yml_bytes_unchanged_after_sync(self, tmp_path, monkeypatch):
+        """同步后 skill-sync.yml 必须**字节级**不变（运行即污染的核心防回归）。"""
+        skill_root, yml_path, _result, _ss, before_bytes = self._run_sync(tmp_path, monkeypatch)
+
+        with open(yml_path, "rb") as f:
+            after_bytes = f.read()
+        assert after_bytes == before_bytes, "skill-sync.yml 被运行期改写 —— 运行即污染已复发"
+
+    def test_throttle_written_to_runtime_state(self, tmp_path, monkeypatch):
+        """节流时间戳必须落到 runtime/skill_sync_state.json。"""
+        skill_root, _yml, _result, _ss, _before = self._run_sync(tmp_path, monkeypatch)
+
+        state_path = os.path.join(skill_root, "runtime", "skill_sync_state.json")
+        assert os.path.exists(state_path), "旁路状态文件未生成"
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+        assert state.get("last_check"), "旁路状态文件缺少 last_check"
+
+    def test_cross_process_throttle_still_works(self, tmp_path, monkeypatch):
+        """跨进程节流仍生效：新进程读到旁路时间戳后应 skip，不再打网络。
+
+        这是选「旁路文件」而非「纯内存/A 方案」的决定性理由——
+        若改为只内存更新，跨进程节流归零，每次新进程都会重打 GitHub API。
+        """
+        skill_root, _yml, result, ss, _before = self._run_sync(tmp_path, monkeypatch)
+        # 前置确认：首次同步确实成功了（否则后续"节流生效"的断言毫无意义——
+        # 若首次就失败，旁路时间戳不会被写入，用例会假绿/假红难以区分）
+        assert result["status"] in ("behind", "up_to_date"), f"首次同步未成功: {result}"
+
+        # 模拟全新进程：清空进程内标志（等价于重新 import 模块）
+        monkeypatch.setattr(ss, "_SYNC_DONE", False)
+
+        network_called = {"count": 0}
+
+        def _counting_http(url, timeout=15):
+            network_called["count"] += 1
+            return None
+
+        monkeypatch.setattr("scripts.skill_sync._http_get", _counting_http)
+
+        second = ss.sync_all(skill_root, force=False)
+        assert second["status"] == "skipped", "旁路节流未生效：新进程应跳过检查"
+        assert network_called["count"] == 0, "旁路节流未生效：不应发起网络请求"
+
+    def test_yml_static_last_check_still_honored(self, tmp_path, monkeypatch):
+        """迁移兜底：旁路状态文件缺失时，yml 里的静态 last_check 仍被尊重。
+
+        保证既有安装（yml 里已有 last_check）迁移后不会立刻全员重查 GitHub。
+        """
+        recent = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        skill_root = str(tmp_path / "my_skill")
+        os.makedirs(skill_root, exist_ok=True)
+        with open(os.path.join(skill_root, "skill-sync.yml"), "w", encoding="utf-8") as f:
+            yaml.safe_dump(
+                {
+                    "repo": "duhanjun/test",
+                    "branch": "main",
+                    "local_commit": "oldsha123",
+                    "last_check": recent,
+                    "update_policy": "auto",
+                    "check_interval_hours": 24,
+                },
+                f,
+                allow_unicode=True,
+            )
+
+        network_called = {"count": 0}
+
+        def _counting_http(url, timeout=15):
+            network_called["count"] += 1
+            return None
+
+        monkeypatch.setattr("scripts.skill_sync._http_get", _counting_http)
+        import scripts.skill_sync as ss
+
+        monkeypatch.setattr(ss, "_SYNC_DONE", False)
+
+        result = ss.sync_all(skill_root, force=False)
+        assert result["status"] == "skipped", "yml 静态 last_check 兜底失效"
+        assert network_called["count"] == 0
 
 
 # ============================================================================

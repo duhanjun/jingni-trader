@@ -5,6 +5,7 @@
 
 设计同 factor-engine/scripts/pit_guard.py 的模式。
 """
+
 import importlib.util as _ilu
 import logging
 import os
@@ -20,9 +21,7 @@ def _resolve_path_policy_path() -> Path:
     """解析 execution-monitor-engine/scripts/path_policy.py 的绝对路径。"""
     # master/scripts/path_policy_loader.py → master/ → skills/execution-monitor-engine/scripts/
     master_root = Path(__file__).parent.parent
-    return (
-        master_root / "skills" / "execution-monitor-engine" / "scripts" / "path_policy.py"
-    )
+    return master_root / "skills" / "execution-monitor-engine" / "scripts" / "path_policy.py"
 
 
 def _load_path_policy_module():

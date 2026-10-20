@@ -8,6 +8,7 @@
 
 验证 parse_intent gate 与 factor-engine.run() 的协同。
 """
+
 from __future__ import annotations
 
 import os
@@ -16,14 +17,23 @@ from unittest import mock
 import pytest
 import pandas as pd
 
+# 本文件用例真实调用主调度器 engine.run()（可能触发含原生扩展的回测/组合阶段），
+# 归入 heavy 批次以进程隔离运行，默认安全子集跳过（OPEN-2026-0814-13 原生 SDK 共存）。
+pytestmark = [
+    pytest.mark.heavy,
+    pytest.mark.requires_sklearn,
+]
+
 
 # ============================================================================
 # 共用辅助函数
 # ============================================================================
 
+
 def _make_data_parquet(tmp_path):
     """构造最小可用 DATA parquet（OHLCV）"""
     import numpy as np
+
     codes = ["000001.SZ", "600000.SH"]
     frames = []
     rng = np.random.RandomState(42)
@@ -31,12 +41,19 @@ def _make_data_parquet(tmp_path):
         dates = pd.bdate_range("2024-01-01", "2024-03-31")
         n = len(dates)
         closes = 10 * (1 + np.cumsum(rng.normal(0, 0.01, n)))
-        frames.append(pd.DataFrame({
-            "code": code, "date": dates,
-            "open": closes, "high": closes * 1.01,
-            "low": closes * 0.99, "close": closes,
-            "volume": rng.randint(1_000_000, 5_000_000, n),
-        }))
+        frames.append(
+            pd.DataFrame(
+                {
+                    "code": code,
+                    "date": dates,
+                    "open": closes,
+                    "high": closes * 1.01,
+                    "low": closes * 0.99,
+                    "close": closes,
+                    "volume": rng.randint(1_000_000, 5_000_000, n),
+                }
+            )
+        )
     df = pd.concat(frames, ignore_index=True)
     path = str(tmp_path / "cleaned_data.parquet")
     df.to_parquet(path, index=False)
@@ -46,6 +63,7 @@ def _make_data_parquet(tmp_path):
 # ============================================================================
 # 测试用例
 # ============================================================================
+
 
 class TestE2EIntegration:
     """从 parse_intent 到 factor-engine.run 的全链路验证。"""
@@ -61,6 +79,7 @@ class TestE2EIntegration:
 
         # Step 1: parse_intent 识别 factor_source
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("用近3年因子做回测，从惊泥因子库取数")
         assert ctx.metadata["factor_source"] == "jingni"
@@ -71,14 +90,17 @@ class TestE2EIntegration:
         ctx.stock_pool = ["000001.SZ", "600000.SH"]
 
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
-        mock_factors = pd.DataFrame({
-            "code": ["000001.SZ", "600000.SH"],
-            "date": pd.to_datetime(["2024-01-02", "2024-01-02"]),
-            "factor_name": ["momentum_20d", "momentum_20d"],
-            "factor_value": [0.05, -0.03],
-        })
+        mock_factors = pd.DataFrame(
+            {
+                "code": ["000001.SZ", "600000.SH"],
+                "date": pd.to_datetime(["2024-01-02", "2024-01-02"]),
+                "factor_name": ["momentum_20d", "momentum_20d"],
+                "factor_value": [0.05, -0.03],
+            }
+        )
 
         with mock.patch.object(fe_engine, "_try_load_factor_from_datafeed", return_value=mock_factors):
             result = fe_engine.run(ctx)
@@ -97,6 +119,7 @@ class TestE2EIntegration:
 
         # Step 1: parse_intent 识别 factor_source
         import engine
+
         master = engine.MasterEngine()
         ctx = master.parse_intent("用近3年因子做回测")
         assert ctx.metadata["factor_source"] == "local"
@@ -107,6 +130,7 @@ class TestE2EIntegration:
         ctx.stock_pool = ["000001.SZ", "600000.SH"]
 
         import factor_engine_engine as fe_engine
+
         monkeypatch.setattr(fe_engine, "FACTOR_DIR", factor_dir)
 
         result = fe_engine.run(ctx)

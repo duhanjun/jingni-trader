@@ -2,29 +2,61 @@
 组合优化与风控引擎主逻辑
 负责权重优化、协方差估计、风险归因、VaR/CVaR、止损机制
 """
+
+from __future__ import annotations
 import os
 import sys
 import json
 import logging
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# ⚠️ 追加不置顶（OPEN-2026-1010-01）：本目录含与主调度器同名的 engine.py，置顶
+# insert(0) 会让本引擎加载后的一切裸 `import engine` 命中本文件并缓存进全局共享
+# 槽位 sys.modules['engine']（主调度器侧全部拿到错误模块）。追加（append-if-absent）
+# 下本目录内部模块名全仓唯一（或已由 sys.modules 命中），解析不受影响。
+_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _ENGINE_DIR not in sys.path:
+    sys.path.append(_ENGINE_DIR)
+# 显式把本技能的 scripts 包登记进 sys.modules（2026-10-11，OPEN-2026-1010-01 同族收口）：
+# `from scripts.config import …` 的解析优先走 sys.modules 而非 sys.path。测试加载器
+# 清空 scripts* 缓存后按文件路径加载本引擎时，若仅靠追加位 sys.path 解析，会命中
+# 主调度器 scripts（无本技能常量）→ ImportError（LOT_SIZE 实测）。注册后解析与
+# sys.path 顺序、槽位残留彻底解耦；与主调度器 execute_stage 的
+# _register_subskill_scripts 同机制，只是内置到引擎自身。
+import importlib.util as _ilu
+
+_scripts_dir = os.path.join(_ENGINE_DIR, "scripts")
+_scripts_spec = _ilu.spec_from_file_location(
+    "scripts", os.path.join(_scripts_dir, "__init__.py"), submodule_search_locations=[_scripts_dir]
+)
+_scripts_pkg = _ilu.module_from_spec(_scripts_spec)
+sys.modules["scripts"] = _scripts_pkg
+_scripts_spec.loader.exec_module(_scripts_pkg)
 
 import numpy as np
 import pandas as pd
 
 from scripts.config import (
-    PORTFOLIO_DIR, OPTIMIZATION_METHOD, RISK_FREE_RATE,
-    MAX_SINGLE_STOCK_WEIGHT, MAX_INDUSTRY_DEVIATION,
-    MAX_TURNOVER, COVARIANCE_METHOD, EXPECTED_RETURNS_METHOD,
-    MAX_DAILY_LOSS_RATIO, INDIVIDUAL_STOP_LOSS,
-    VAR_CONFIDENCE, CVAR_CONFIDENCE, MIN_WEIGHT,
+    PORTFOLIO_DIR,
+    OPTIMIZATION_METHOD,
+    RISK_FREE_RATE,
+    MAX_SINGLE_STOCK_WEIGHT,
+    MAX_INDUSTRY_DEVIATION,
+    MAX_TURNOVER,
+    COVARIANCE_METHOD,
+    EXPECTED_RETURNS_METHOD,
+    MAX_DAILY_LOSS_RATIO,
+    INDIVIDUAL_STOP_LOSS,
+    VAR_CONFIDENCE,
+    CVAR_CONFIDENCE,
+    MIN_WEIGHT,
 )
 
 logger = logging.getLogger("portfolio-risk-engine")
 
 try:
     from pypfopt import EfficientFrontier, risk_models, expected_returns, HRPOpt
+
     HAS_PYPFOPT = True
 except Exception:
     # 库已安装但导入期抛非 ImportError（如 cvxpy 版本不兼容导致加载期异常）
@@ -33,6 +65,7 @@ except Exception:
 
 try:
     import cvxpy as cp
+
     HAS_CVXPY = True
 except Exception:
     HAS_CVXPY = False
@@ -48,11 +81,7 @@ class PortfolioOptimizer:
         else:
             self._fallback = False
 
-    def estimate_expected_returns(
-        self,
-        returns: pd.DataFrame,
-        method: str = EXPECTED_RETURNS_METHOD
-    ) -> pd.Series:
+    def estimate_expected_returns(self, returns: pd.DataFrame, method: str = EXPECTED_RETURNS_METHOD) -> pd.Series:
         """估计预期收益
 
         注意：调用方传入的是已经计算好的收益率 DataFrame（非原始价格），
@@ -76,11 +105,7 @@ class PortfolioOptimizer:
         else:
             return expected_returns.mean_historical_return(returns, returns_data=True, frequency=252)
 
-    def estimate_covariance(
-        self,
-        returns: pd.DataFrame,
-        method: str = COVARIANCE_METHOD
-    ) -> pd.DataFrame:
+    def estimate_covariance(self, returns: pd.DataFrame, method: str = COVARIANCE_METHOD) -> pd.DataFrame:
         """估计协方差矩阵
 
         与 estimate_expected_returns 同理，传入的是收益率数据而非价格，
@@ -101,7 +126,8 @@ class PortfolioOptimizer:
             if n_assets < 1 or n_obs < 2:
                 logger.warning(
                     "协方差估计跳过：样本不足 (obs=%s, assets=%s)，降级为对角线收缩",
-                    n_obs, n_assets,
+                    n_obs,
+                    n_assets,
                 )
                 return self._diagonal_shrink_cov(_returns)
             # 缺失值检测
@@ -113,14 +139,16 @@ class PortfolioOptimizer:
             if const_cols:
                 logger.warning(
                     "协方差估计：检测到 %d 个常数列，降级为对角线收缩: %s",
-                    len(const_cols), const_cols,
+                    len(const_cols),
+                    const_cols,
                 )
                 return self._diagonal_shrink_cov(_returns)
             # 最小样本量校验：ledoit_wolf 需要 obs >= assets，否则解包失败
             if n_obs < n_assets:
                 logger.warning(
                     "协方差估计：样本数(%s) < 资产数(%s)，ledoit_wolf 易失败，降级样本协方差",
-                    n_obs, n_assets,
+                    n_obs,
+                    n_assets,
                 )
                 return _returns.cov()
         except Exception as e:
@@ -133,13 +161,13 @@ class PortfolioOptimizer:
             elif method == "sample_cov":
                 return risk_models.sample_cov(returns, returns_data=True)
             elif method == "shrinkage":
-                return risk_models.CovarianceShrinkage(returns, returns_data=True).ledoit_wolf(shrinkage_target="constant_correlation")
+                return risk_models.CovarianceShrinkage(returns, returns_data=True).ledoit_wolf(
+                    shrinkage_target="constant_correlation"
+                )
             else:
                 return risk_models.CovarianceShrinkage(returns, returns_data=True).ledoit_wolf()
         except Exception as e:
-            logger.warning(
-                "协方差估计(%s)失败，降级为对角线收缩: %s", method, e
-            )
+            logger.warning("协方差估计(%s)失败，降级为对角线收缩: %s", method, e)
             return self._diagonal_shrink_cov(returns)
 
     @staticmethod
@@ -163,9 +191,9 @@ class PortfolioOptimizer:
         expected_rets: pd.Series,
         cov_matrix: pd.DataFrame,
         method: str = OPTIMIZATION_METHOD,
-        constraints: Optional[Dict[str, float]] = None,
-        current_weights: Optional[pd.Series] = None,
-        returns: Optional[pd.DataFrame] = None,
+        constraints: Dict[str, float] | None = None,
+        current_weights: pd.Series | None = None,
+        returns: pd.DataFrame | None = None,
     ) -> Tuple[pd.Series, Dict[str, float]]:
         """执行组合优化
 
@@ -203,9 +231,7 @@ class PortfolioOptimizer:
 
         # 带换手率约束的优化
         if current_weights is not None and len(current_weights) > 0:
-            return self._optimize_with_turnover(
-                expected_rets, cov_matrix, current_weights, constraints
-            )
+            return self._optimize_with_turnover(expected_rets, cov_matrix, current_weights, constraints)
 
         # 标准均值-方差优化
         # max_sharpe 在合成/非理想输入下可能 infeasible（约束无可行解），
@@ -219,14 +245,18 @@ class PortfolioOptimizer:
             eff_max_weight = 1.0 / n_assets
             logger.warning(
                 "权重上界过严(max=%.3f, 资产数=%d)导致无可行解，放宽到 %.3f",
-                max_weight, n_assets, eff_max_weight,
+                max_weight,
+                n_assets,
+                eff_max_weight,
             )
         try:
             ef = EfficientFrontier(expected_rets, cov_matrix, weight_bounds=(min_weight, eff_max_weight))
         except Exception as e:
             logger.warning("EfficientFrontier 构造失败，降级等权: %s", e)
             return self._equal_weight(expected_rets.index), {
-                "method": "equal_weight", "note": "EF 构造失败", "error": str(e),
+                "method": "equal_weight",
+                "note": "EF 构造失败",
+                "error": str(e),
             }
 
         try:
@@ -252,20 +282,22 @@ class PortfolioOptimizer:
                 weights = ef.min_volatility()
                 cleaned = ef.clean_weights()
                 return pd.Series(cleaned), {
-                    "method": "min_variance_fallback", "note": f"首选 {method} 不可行",
+                    "method": "min_variance_fallback",
+                    "note": f"首选 {method} 不可行",
                     "error": str(e),
                 }
             except Exception as e2:
                 # min_variance 也失败：兜底等权
                 logger.warning("min_variance 亦失败，兜底等权: %s", e2)
                 return self._equal_weight(expected_rets.index), {
-                    "method": "equal_weight", "note": "优化器全部失败",
+                    "method": "equal_weight",
+                    "note": "优化器全部失败",
                     "error": str(e2),
                 }
 
     def _optimize_hrp(
         self,
-        returns: Optional[pd.DataFrame],
+        returns: pd.DataFrame | None,
     ) -> Tuple[pd.Series, Dict[str, float]]:
         """分层风险平价 —— 修复版（接收真实 returns DataFrame）"""
         if returns is None or returns.empty:
@@ -275,7 +307,7 @@ class PortfolioOptimizer:
 
         try:
             hrp = HRPOpt(returns)
-            weights = hrp.optimize()
+            hrp.optimize()
             cleaned = hrp.clean_weights()
             try:
                 perf = hrp.portfolio_performance()
@@ -294,7 +326,7 @@ class PortfolioOptimizer:
 
     def _optimize_cvar(
         self,
-        returns: Optional[pd.DataFrame],
+        returns: pd.DataFrame | None,
         constraints: Dict[str, float],
     ) -> Tuple[pd.Series, Dict[str, float]]:
         """CVaR 最小化优化 —— cvxpy 实现（Rockafellar-Uryasev 公式）"""
@@ -368,7 +400,8 @@ class PortfolioOptimizer:
 
         try:
             ef = EfficientFrontier(
-                expected_rets, cov_matrix,
+                expected_rets,
+                cov_matrix,
                 weight_bounds=(0, max_weight),
             )
             cw = current_weights.reindex(expected_rets.index, fill_value=0.0).values
@@ -376,13 +409,11 @@ class PortfolioOptimizer:
             if HAS_CVXPY:
                 ef.add_objective(lambda w: turnover_penalty * cp.norm1(w - cw))
 
-            weights = ef.max_sharpe(risk_free_rate=RISK_FREE_RATE)
+            ef.max_sharpe(risk_free_rate=RISK_FREE_RATE)
             cleaned = ef.clean_weights()
             w_series = pd.Series(cleaned)
 
-            actual_turnover = float(
-                (w_series - current_weights.reindex(w_series.index, fill_value=0.0)).abs().sum()
-            )
+            actual_turnover = float((w_series - current_weights.reindex(w_series.index, fill_value=0.0)).abs().sum())
             perf = ef.portfolio_performance(risk_free_rate=RISK_FREE_RATE)
             return w_series, {
                 "method": "max_sharpe_with_turnover",
@@ -405,14 +436,12 @@ class PortfolioOptimizer:
     ) -> Tuple[pd.Series, Dict[str, float]]:
         """Black-Litterman 模型"""
         from pypfopt import black_litterman
+
         market_caps = pd.Series(1.0, index=expected_rets.index)
-        bl = black_litterman.BlackLittermanModel(
-            cov_matrix, pi="market", market_caps=market_caps,
-            risk_aversion=2.5
-        )
+        bl = black_litterman.BlackLittermanModel(cov_matrix, pi="market", market_caps=market_caps, risk_aversion=2.5)
         rets_bl = bl.bl_returns()
         ef = EfficientFrontier(rets_bl, cov_matrix)
-        weights = ef.max_sharpe(risk_free_rate=RISK_FREE_RATE)
+        ef.max_sharpe(risk_free_rate=RISK_FREE_RATE)
         cleaned = ef.clean_weights()
         return pd.Series(cleaned), {"method": "black_litterman"}
 
@@ -470,28 +499,17 @@ class RiskManager:
         returns = (current_prices - entry_prices) / entry_prices
         return returns <= -INDIVIDUAL_STOP_LOSS
 
-    def calc_var(
-        self,
-        returns: pd.Series,
-        confidence: float = VAR_CONFIDENCE
-    ) -> float:
+    def calc_var(self, returns: pd.Series, confidence: float = VAR_CONFIDENCE) -> float:
         """历史模拟法 VaR"""
         return float(np.percentile(returns, (1 - confidence) * 100))
 
-    def calc_cvar(
-        self,
-        returns: pd.Series,
-        confidence: float = CVAR_CONFIDENCE
-    ) -> float:
+    def calc_cvar(self, returns: pd.Series, confidence: float = CVAR_CONFIDENCE) -> float:
         """CVaR (Expected Shortfall)"""
         var = np.percentile(returns, (1 - confidence) * 100)
         return float(returns[returns <= var].mean())
 
     def calc_portfolio_var_cvar(
-        self,
-        returns_df: pd.DataFrame,
-        weights: pd.Series,
-        confidence: float = VAR_CONFIDENCE
+        self, returns_df: pd.DataFrame, weights: pd.Series, confidence: float = VAR_CONFIDENCE
     ) -> Dict[str, float]:
         """计算组合的 VaR 和 CVaR"""
         aligned_weights = weights.reindex(returns_df.columns, fill_value=0)
@@ -513,14 +531,13 @@ class RiskManager:
         stop_result = self.check_portfolio_stop(nav)
 
         individual_stops = pd.Series(False, index=portfolio_weights.index)
-        if 'close' in data.columns:
-            latest_prices = data.groupby('code')['close'].last()
-            entry_prices = data.groupby('code')['close'].apply(lambda x: x.iloc[-20] if len(x) >= 20 else x.iloc[0])
+        if "close" in data.columns:
+            latest_prices = data.groupby("code")["close"].last()
+            entry_prices = data.groupby("code")["close"].apply(lambda x: x.iloc[-20] if len(x) >= 20 else x.iloc[0])
             aligned_indices = portfolio_weights.index.intersection(latest_prices.index).intersection(entry_prices.index)
             if len(aligned_indices) > 0:
                 individual_stops.loc[aligned_indices] = self.check_individual_stop(
-                    latest_prices.loc[aligned_indices],
-                    entry_prices.loc[aligned_indices]
+                    latest_prices.loc[aligned_indices], entry_prices.loc[aligned_indices]
                 )
 
         return {
@@ -556,11 +573,25 @@ def run(ctx) -> Dict[str, Any]:
 
         data = pd.read_parquet(data_path)
 
-        strategy_params = getattr(ctx, 'strategy_params', {}) or {}
+        strategy_params = getattr(ctx, "strategy_params", {}) or {}
         method = strategy_params.get("optimization_method", OPTIMIZATION_METHOD)
 
-        pivot_close = data.pivot(index='date', columns='code', values='close')
-        returns = pivot_close.pct_change().dropna()
+        pivot_close = data.pivot(index="date", columns="code", values="close")
+        # 剔除整列无有效收盘的「死列」（全 NaN）：避免稀疏面板 pct_change 后整表被判空（OPEN-2026-1008-02）
+        dead_cols = pivot_close.columns[pivot_close.isna().all()].tolist()
+        if dead_cols:
+            logger.warning(f"剔除 {len(dead_cols)} 只整列缺失有效收盘的标的: {dead_cols}")
+            pivot_close = pivot_close.drop(columns=dead_cols)
+        if pivot_close.empty:
+            return {
+                "success": False,
+                "artifact_path": "",
+                "metadata": {},
+                "error": f"全部标的整列缺失有效收盘: {dead_cols}",
+            }
+        # 显式前向填充复现 pandas 2.x 'pad' 语义（消 3.x 默认行为歧义）；ffill 后剩余 NaN 仅前导缺失
+        pivot_close = pivot_close.ffill()
+        returns = pivot_close.pct_change(fill_method=None).dropna(how="any")
 
         if returns.empty:
             return {"success": False, "artifact_path": "", "metadata": {}, "error": "收益率数据为空"}
@@ -571,10 +602,10 @@ def run(ctx) -> Dict[str, Any]:
         factor_path = ctx.get_artifact("FACTOR")
         if factor_path and os.path.exists(factor_path):
             factor_df = pd.read_parquet(factor_path)
-            if 'alpha_score' in factor_df.columns:
-                latest_alphas = factor_df[factor_df['date'] == factor_df['date'].max()]
+            if "alpha_score" in factor_df.columns:
+                latest_alphas = factor_df[factor_df["date"] == factor_df["date"].max()]
                 if not latest_alphas.empty:
-                    expected_rets = latest_alphas.set_index('code')['alpha_score']
+                    expected_rets = latest_alphas.set_index("code")["alpha_score"]
                     expected_rets = expected_rets.reindex(returns.columns).fillna(0)
                     alpha_available = True
                     logger.info("使用因子 Alpha 作为预期收益")
@@ -596,8 +627,11 @@ def run(ctx) -> Dict[str, Any]:
         }
 
         weights, metrics = optimizer.optimize(
-            expected_rets, cov_matrix, method=method,
-            constraints=constraints, returns=returns,
+            expected_rets,
+            cov_matrix,
+            method=method,
+            constraints=constraints,
+            returns=returns,
         )
 
         constraint_checker = AShareConstraints()
@@ -613,7 +647,7 @@ def run(ctx) -> Dict[str, Any]:
 
         weights_dict = {k: float(v) for k, v in weights.items() if v > 0.0001}
         weights_path = os.path.join(PORTFOLIO_DIR, "portfolio_weights.json")
-        with open(weights_path, 'w', encoding='utf-8') as f:
+        with open(weights_path, "w", encoding="utf-8") as f:
             json.dump(weights_dict, f, ensure_ascii=False, indent=2)
 
         return {
@@ -628,7 +662,7 @@ def run(ctx) -> Dict[str, Any]:
                 "optimization_method": method,
                 "num_assets": len(weights_dict),
             },
-            "error": ""
+            "error": "",
         }
 
     except Exception as e:
@@ -637,22 +671,30 @@ def run(ctx) -> Dict[str, Any]:
 
 
 if __name__ == "__main__":
+    # R5：调试入口的工作目录解析，改用与生产链路同一的单一事实源
+    # （scripts/atomic_io.resolve_work_dir）。原实现硬编码 "./workspace"，
+    # 与 QUANT_WORK_DIR 脱钩——虽仅影响调试路径（非生产），但会让
+    # 「本地调试正常、生产异常」这类问题难以复现。
+    def _wdj(subdir: str, filename: str) -> str:
+
+        from scripts.atomic_io import load_atomic_io
+
+        return os.path.join(load_atomic_io().resolve_under_work_dir(subdir), filename)
+
     import sys
+
     if len(sys.argv) > 1:
-        with open(sys.argv[1], 'r', encoding='utf-8') as f:
+        with open(sys.argv[1], encoding="utf-8") as f:
             ctx_dict = json.load(f)
         from scripts.context import Context
+
         ctx = Context.from_dict(ctx_dict)
     else:
         from scripts.context import Context
-        ctx = Context(
-            task_id="test_portfolio",
-            stock_pool=[],
-            start_date="2024-01-01",
-            end_date="2024-12-31"
-        )
-        ctx.update_artifact("DATA", "./workspace/data/cleaned_data.parquet")
-        ctx.update_artifact("FACTOR", "./workspace/factors/factor_data.parquet")
+
+        ctx = Context(task_id="test_portfolio", stock_pool=[], start_date="2024-01-01", end_date="2024-12-31")
+        ctx.update_artifact("DATA", _wdj("data", "cleaned_data.parquet"))
+        ctx.update_artifact("FACTOR", _wdj("factors", "factor_data.parquet"))
 
     result = run(ctx)
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
@@ -672,5 +714,6 @@ from scripts.optimizations.risk_engine import (
 
 class optimizations:
     """风控引擎优化模块集合"""
+
     CircuitBreakerV2 = _CircuitBreakerV2
     RiskEngine = _RiskEngine

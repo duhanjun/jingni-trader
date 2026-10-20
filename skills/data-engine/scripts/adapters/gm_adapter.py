@@ -28,9 +28,18 @@ from scripts.errors import DataSourceError
 
 logger = logging.getLogger("gm-adapter")
 
-from gm.enum import ADJUST_NONE, ADJUST_PREV, ADJUST_POST
 
-_ADJ_MAP = {"hfq": ADJUST_POST, "qfq": ADJUST_PREV, "none": ADJUST_NONE, "": ADJUST_NONE}
+def _adj_value(adjust: str) -> int:
+    """把复权参数字符串映射为 gm.enum 中的整数枚举。
+
+    gm.enum 属 gm SDK 的一部分，与 WindPy 同理**不做顶层导入**：SDK 未安装时
+    模块本身仍可导入，仅在真正需要解析复权参数时抛 DataSourceError 友好报错。
+    """
+    try:
+        from gm.enum import ADJUST_NONE, ADJUST_PREV, ADJUST_POST
+    except ImportError as e:
+        raise DataSourceError("gm", f"gm 包未安装，无法解析复权参数: {e}。请先 pip install gm。") from e
+    return {"hfq": ADJUST_POST, "qfq": ADJUST_PREV, "none": ADJUST_NONE, "": ADJUST_NONE}.get(adjust, ADJUST_NONE)
 
 
 def _finalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -130,7 +139,7 @@ class GmAdapter(BaseDataProvider):
         set_token(self.token)
         sd = pd.to_datetime(start_date).strftime("%Y-%m-%d")
         ed = pd.to_datetime(end_date).strftime("%Y-%m-%d")
-        adj = _ADJ_MAP.get(adjust, ADJUST_NONE)
+        adj = _adj_value(adjust)
         fields = "eob,open,high,low,close,volume,amount"
 
         all_rows = []

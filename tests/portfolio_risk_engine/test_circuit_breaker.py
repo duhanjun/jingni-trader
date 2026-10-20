@@ -9,22 +9,15 @@
 - Fail-open：内部异常 → 放行
 - 持久化：save_state / load_state
 """
+
 from __future__ import annotations
 
 import os
 import sys
-import json
-import time
 import importlib.util as ilu
 from unittest import mock
 
 import pytest
-
-# 本文件触及 cvxpy/scipy 原生扩展，归入 heavy 批次以进程隔离运行，默认安全子集跳过，
-# 避免 Windows 原生栈同进程加载竞态段错误（OPEN-2026-0814-13）。
-pytestmark = [
-    pytest.mark.heavy,
-]
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -33,8 +26,7 @@ PORTFOLIO_ENGINE_DIR = os.path.join(ROOT, "skills", "portfolio-risk-engine")
 
 def _load_circuit_breaker_v2():
     """加载 portfolio-risk-engine/scripts/optimizations/circuit_breaker_v2.py。"""
-    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys())
-             if k == "scripts" or k.startswith("scripts.")}
+    saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -43,7 +35,8 @@ def _load_circuit_breaker_v2():
     init_py = os.path.join(scripts_dir, "__init__.py")
     if os.path.exists(init_py):
         spec = ilu.spec_from_file_location(
-            "scripts", init_py,
+            "scripts",
+            init_py,
             submodule_search_locations=[scripts_dir],
         )
         pkg = ilu.module_from_spec(spec)
