@@ -38,14 +38,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'
 
-      - name: 安装轻量依赖（仅测试必需）
+      - name: 安装测试依赖
         run: |
           pip install --upgrade pip
-          pip install pytest pytest-cov pyyaml
-          # 核心数据处理依赖（测试 fixture 需要 pandas/numpy/pyarrow 生成合成数据）
-          # scipy：tests/conftest.py 及合成数据 fixture 需要（此前缺失导致
-          # ModuleNotFoundError: No module named 'scipy'，2026-12-04 补）
-          pip install "pandas>=2.0.0" "numpy>=1.24.0" "pyarrow>=10.0.0" "scipy>=1.10.0"
+          pip install pytest pytest-cov pytest-timeout pyyaml
+          # 2026-12-04：原「轻量依赖」只装 pandas/numpy/pyarrow/scipy，
+          # 但 tests/ 下多个模块在 import 阶段就依赖 akshare / pydantic / plotly 等，
+          # pytest 收集阶段即 ModuleNotFoundError。改为与 full-regression 一致的
+          # 完整依赖，避免"测的是依赖缺失而不是代码"。
+          pip install -r requirements.txt
 
       - name: L0/L1/L2 快速回归（排除 slow / heavy / requires_network / 需真实库）
         run: |
