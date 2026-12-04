@@ -40,7 +40,9 @@ jobs:
           pip install --upgrade pip
           pip install pytest pytest-cov pyyaml
           # 核心数据处理依赖（测试 fixture 需要 pandas/numpy/pyarrow 生成合成数据）
-          pip install "pandas>=2.0.0" "numpy>=1.24.0" "pyarrow>=10.0.0"
+          # scipy：tests/conftest.py 及合成数据 fixture 需要（此前缺失导致
+          # ModuleNotFoundError: No module named 'scipy'，2026-12-04 补）
+          pip install "pandas>=2.0.0" "numpy>=1.24.0" "pyarrow>=10.0.0" "scipy>=1.10.0"
 
       - name: L0/L1/L2 快速回归（排除 slow / heavy / requires_network / 需真实库）
         run: |
