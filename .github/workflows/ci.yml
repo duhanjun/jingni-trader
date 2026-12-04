@@ -16,10 +16,17 @@ on:
 jobs:
   quick-regression:
     name: 快速回归 (fast, no network)
-    runs-on: ubuntu-latest
+    # 2026-12-04 修复：ubuntu-latest 已解析到 Ubuntu 26.04，setup-python 未提供 3.9
+    # 的构建（The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04），
+    # 故 3.9 兼容性验证固定跑 ubuntu-22.04，3.11 继续跟随 latest。
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        python-version: ['3.9', '3.11']
+        include:
+          - python-version: '3.9'
+            os: ubuntu-22.04
+          - python-version: '3.11'
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
