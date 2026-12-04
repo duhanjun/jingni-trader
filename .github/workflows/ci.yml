@@ -21,9 +21,12 @@ jobs:
     # 故 3.9 兼容性验证固定跑 ubuntu-22.04，3.11 继续跟随 latest。
     runs-on: ${{ matrix.os }}
     strategy:
+      # 2026-12-04：3.9 已 EOL，且核心代码使用 PEP 604 注解
+      # （skills/factor-engine/expression/operators.py:224 `pd.DataFrame | None`），
+      # 3.9 无法在运行时求值，最低验证版本改为 3.10。
       matrix:
         include:
-          - python-version: '3.9'
+          - python-version: '3.10'
             os: ubuntu-22.04
           - python-version: '3.11'
             os: ubuntu-latest
