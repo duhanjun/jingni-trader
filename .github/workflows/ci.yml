@@ -16,20 +16,15 @@ on:
 jobs:
   quick-regression:
     name: 快速回归 (fast, no network)
-    # 2026-12-04 修复：ubuntu-latest 已解析到 Ubuntu 26.04，setup-python 未提供 3.9
-    # 的构建（The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04），
-    # 故 3.9 兼容性验证固定跑 ubuntu-22.04，3.11 继续跟随 latest。
-    runs-on: ${{ matrix.os }}
+    # 2026-12-04 修复矩阵：
+    #   - 3.9 已 EOL，且代码使用 PEP 604 注解（operators.py:224 `pd.DataFrame | None`），
+    #     Ubuntu 26.04 也已无 setup-python 的 3.9 构建；
+    #   - 3.10 受依赖锁限制（requirements.txt 中 cvxpy==1.9.2 要求 Python>=3.11）；
+    # 故只保留 3.11 单版本验证。
+    runs-on: ubuntu-latest
     strategy:
-      # 2026-12-04：3.9 已 EOL，且核心代码使用 PEP 604 注解
-      # （skills/factor-engine/expression/operators.py:224 `pd.DataFrame | None`），
-      # 3.9 无法在运行时求值，最低验证版本改为 3.10。
       matrix:
-        include:
-          - python-version: '3.10'
-            os: ubuntu-22.04
-          - python-version: '3.11'
-            os: ubuntu-latest
+        python-version: ['3.11']
     steps:
       - uses: actions/checkout@v4
 
