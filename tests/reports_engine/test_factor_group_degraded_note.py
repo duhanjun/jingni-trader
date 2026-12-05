@@ -88,7 +88,10 @@ class TestDegradedNoteRendering:
             skipped_categories=["financial", "valuation"],
         )
         assert "degraded-note" in html
-        assert "因子类别" in html and "financial" in html and "valuation" in html
+        # 2026-10-19 改动：只列与本组因子相关的失败类别（解耦误伤）。
+        # 本组 id=valuation → 只应出现 valuation；financial 属他组，不得串入。
+        assert "因子类别" in html and "valuation" in html
+        assert "financial" not in html, "降级提示只应列本组相关类别，不得串入他组（2026-10-19 解耦）"
         assert "不代表该股无数据" in html
         assert "暂无数据" not in html, "降级提示不应再渲染空壳文案"
         assert values == {}

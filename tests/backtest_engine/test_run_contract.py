@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import sys
 import importlib.util as ilu
+from importlib.machinery import ModuleSpec
 from unittest import mock
 
 import pytest
@@ -29,6 +30,7 @@ BACKTEST_ENGINE_PATH = os.path.join(BACKTEST_ENGINE_DIR, "engine.py")
 def _load_backtest_engine_module():
     """显式加载 backtest-engine/engine.py 为独立模块。"""
     saved = {k: sys.modules.get(k) for k in list(sys.modules.keys()) if k == "scripts" or k.startswith("scripts.")}
+    _injected: list[str] = []
     for key in list(sys.modules.keys()):
         if key == "scripts" or key.startswith("scripts."):
             sys.modules.pop(key, None)
@@ -47,7 +49,13 @@ def _load_backtest_engine_module():
 
     for _m in ("backtrader", "talib", "pandas_ta"):
         if _m not in sys.modules:
-            sys.modules[_m] = mock.MagicMock()
+            _fake = mock.MagicMock()
+            # 补 __spec__：MagicMock 无此 dunder，若残留在 sys.modules，
+            # 后续 importlib.util.find_spec("backtrader") 会 ValueError
+            # （pandas_ta_classic._meta 用它探测可选集成，实测踩中）。
+            _fake.__spec__ = ModuleSpec(_m, loader=None)
+            sys.modules[_m] = _fake
+            _injected.append(_m)
 
     try:
         spec = ilu.spec_from_file_location("backtest_engine_engine", BACKTEST_ENGINE_PATH)
@@ -59,6 +67,10 @@ def _load_backtest_engine_module():
         for key in list(sys.modules.keys()):
             if key == "scripts" or key.startswith("scripts."):
                 sys.modules.pop(key, None)
+        # 只清掉本次新注入的占位模块，避免污染同进程后续测试文件
+        # （同目录按字母序执行，factor_engine 在 backtest_engine 之后）。
+        for _m in _injected:
+            sys.modules.pop(_m, None)
         for k, v in saved.items():
             if v is not None:
                 sys.modules[k] = v

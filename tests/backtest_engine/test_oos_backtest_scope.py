@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import importlib.util as ilu
+from importlib.machinery import ModuleSpec
 from unittest import mock
 
 import pytest
@@ -54,6 +55,7 @@ class _EngineIsolation:
         self._pop_modules = tuple(pop_modules)
         self._saved: dict = {}
         self._popped: dict = {}
+        self._injected: list = []
         self.mod = None
 
     def __enter__(self):
@@ -72,7 +74,12 @@ class _EngineIsolation:
 
         for m in self._mock_modules:
             if m not in sys.modules:
-                sys.modules[m] = mock.MagicMock()
+                _fake = mock.MagicMock()
+                # MagicMock 无 __spec__，若残留会让后续 find_spec(m) 抛
+                # ValueError（pandas_ta_classic._meta 探测 backtrader 时踩中）。
+                _fake.__spec__ = ModuleSpec(m, loader=None)
+                sys.modules[m] = _fake
+                self._injected.append(m)
 
         # pop 后重新 import 会从 site-packages 加载**真实**模块——用于清除
         # tests/conftest.py L141-152 在收集期注入的 sklearn 系 MagicMock
@@ -95,6 +102,10 @@ class _EngineIsolation:
         for k, v in self._saved.items():
             if v is not None:
                 sys.modules[k] = v
+        # 清掉进入时新注入的占位模块：否则 backtrader/talib/pandas_ta 以
+        # MagicMock 形态残留，后续用 find_spec 探测可选依赖的模块会炸。
+        for m in self._injected:
+            sys.modules.pop(m, None)
         for m in self._pop_modules:
             sys.modules.pop(m, None)
         for m, v in self._popped.items():

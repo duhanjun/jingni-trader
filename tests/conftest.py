@@ -254,7 +254,15 @@ for _mod_name in (
     "pandas_ta",
 ):
     if _mod_name not in sys.modules:
-        sys.modules[_mod_name] = mock.MagicMock()
+        _mock_mod = mock.MagicMock()
+        # 补 __spec__：MagicMock 是 dunder 缺失对象，getattr(mod, "__spec__", None)
+        # 得 None，使 importlib.util.find_spec() 抛 ValueError（"__spec__ is not set"）。
+        # pandas_ta_classic._meta 在 import 期就用 find_spec 探测 talib/backtrader
+        # 等可选集成，实测会让 test_ta_library_compute_prefixed 等用例整片失败。
+        from importlib.machinery import ModuleSpec as _ModuleSpec
+
+        _mock_mod.__spec__ = _ModuleSpec(_mod_name, loader=None)
+        sys.modules[_mod_name] = _mock_mod
 
 # factor-engine 目录
 FACTOR_ENGINE_DIR = os.path.join(ROOT, "skills", "factor-engine")

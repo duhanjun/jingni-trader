@@ -15,9 +15,35 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+import types
 from unittest import mock
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _stub_private_datafeed(monkeypatch):
+    """jingni_client / JingniConfig 来自 jingni-datafeed 私有模块，本仓库不含。
+
+    本文件全部用例都以 mock.patch("jingni_client.JingniClient") 替换客户端，
+    只验证 SQL 组装、股票池白名单与 fallback 分支，不依赖真实远端或私有实现。
+    CI 与独立仓库没有该模块时注入占位对象，使 patch 目标可解析、import 链路可走通；
+    真实模块可用时不干预（保持原语义）。monkeypatch 保证用后即还原，不污染其他测试。
+    """
+    if "jingni_client" not in sys.modules and importlib.util.find_spec("jingni_client") is None:
+        stub = types.ModuleType("jingni_client")
+        stub.JingniClient = mock.MagicMock()
+        monkeypatch.setitem(sys.modules, "jingni_client", stub)
+
+    try:
+        import config as _cfg
+    except ModuleNotFoundError:  # 极端情况：连 config.py 都不在 sys.path
+        _cfg = types.ModuleType("config")
+        monkeypatch.setitem(sys.modules, "config", _cfg)
+    if not hasattr(_cfg, "JingniConfig"):
+        monkeypatch.setattr(_cfg, "JingniConfig", mock.MagicMock(), raising=False)
 
 
 # ============================================================================

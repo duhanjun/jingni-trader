@@ -23,7 +23,31 @@ import pytest
 # tests/master/ → tests/ → <skill 根>
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 PRODUCT_INSTALL = SKILL_ROOT / "install.py"
-SHARED_INSTALL = SKILL_ROOT.parents[2] / "ir" / "_shared" / "skills" / "jingni-trader" / "install.py"
+def _resolve_shared_install() -> Path:
+    """共享层 install.py 路径：skill 根上溯 3 层再拼 ir/_shared/...。
+
+    CI 布局 /home/runner/work/<repo>/<repo> → 上溯 3 层得 /home/runner，
+    正是共享层所在处。本地浅克隆（如 /tmp/trader）不足 3 层时停在文件系统根，
+    结果必然 not exists，交给 skipif 处理，不再抛 IndexError 打断整文件收集。
+    """
+    node = SKILL_ROOT
+    for _ in range(3):
+        if node.parent == node:
+            break
+        node = node.parent
+    return node / "ir" / "_shared" / "skills" / "jingni-trader" / "install.py"
+
+
+SHARED_INSTALL = _resolve_shared_install()
+
+# 双树一致性只在 jingni-agents 收敛仓库成立（那里同时有产品层 skill 与
+# ir/_shared 共享层）。trader 独立仓库没有 ir/_shared 这棵树，硬断言会
+# 在任意 CI runner 上必然失败（实测 /home/runner/ir/_shared/... 不存在）。
+# 共享树缺失 → 跳过并说明归属，避免把「仓库形态差异」误报成代码缺陷。
+_requires_shared_tree = pytest.mark.skipif(
+    not SHARED_INSTALL.is_file(),
+    reason="无共享层 ir/_shared 树（独立仓库形态）；双树一致性在 jingni-agents 收敛仓库校验",
+)
 
 DEFAULT_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 ALIYUN_MIRROR = "https://mirrors.aliyun.com/pypi/simple"
@@ -239,6 +263,7 @@ class TestMainFlow:
 
 @pytest.mark.skill_master
 @pytest.mark.unit
+@_requires_shared_tree
 class TestDualTreeConsistency:
     def test_shared_tree_install_exists(self):
         assert SHARED_INSTALL.is_file(), f"共享层缺少 install.py: {SHARED_INSTALL}"
@@ -285,6 +310,7 @@ class TestPythonVersionGate:
         assert "低于 jingni-trader 要求的最低版本" in err
         assert "3.10" in err
 
+    @_requires_shared_tree
     def test_both_trees_expose_version_gate(self):
         """产品树与共享树的 install.py 均提供版本门禁常量与函数且保持一致。"""
         shared = _load_install(SHARED_INSTALL, "jt_install_shared_gate")
