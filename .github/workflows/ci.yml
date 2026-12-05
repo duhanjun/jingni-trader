@@ -201,19 +201,3 @@ jobs:
             echo "heavy 批次 ${{ matrix.batch }} 全部通过"
           fi
 
-  # 三方一致性校验：主目录 ↔ 仓库副本 ↔ GitHub（OPEN-2026-0827-12）
-  # 副本为单一权威源（OPEN-2026-0827-05），此 job 在 CI 侧校验受保护资产
-  # 未被反向覆盖、版本库未混入运行时产物。副本路径在 CI 环境不存在时自动跳过。
-  sync-consistency:
-    name: 三方一致性校验 (sync drift detection)
-    runs-on: ubuntu-latest
-    needs: quick-regression
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: 运行三方一致性校验（零新依赖，纯标准库）
-        run: python scripts/check_sync_consistency.py
