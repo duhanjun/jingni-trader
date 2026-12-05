@@ -117,7 +117,13 @@ jobs:
   heavy-regression:
     name: 重型计算回归 (heavy, 目录分批 + 单进程隔离)
     runs-on: ubuntu-latest
-    needs: quick-regression
+    # 2026-12-05：去掉 needs: quick-regression。
+    #   原因：quick-regression 长期存在既有红灯（私有模块 jingni_client 缺失、
+    #   /home/runner/ir/_shared 的本机路径假设、因子渲染断言），needs 恒不满足，
+    #   本 job 自建立起每次都是 skipped——在里面加 marker 也永远跑不到，等于摆设。
+    #   两者测的是不同层：quick 是契约/单元，本 job 是原生扩展重型计算，
+    #   quick 红不代表 heavy 结果无意义；且本 job 用 BATCH_FAILED 观测模式，
+    #   失败只报警不阻断流水线，解耦不会扩大影响面。
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
