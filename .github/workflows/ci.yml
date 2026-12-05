@@ -89,9 +89,13 @@ jobs:
           cache: 'pip'
 
       - name: 安装完整依赖
+        # 2026-12-05：与 quick 同步固定 akshare 实测基线。requirements 只限
+        # akshare>=1.12,<2.0.0 会装到最新版，测试按 1.18.81 顶层符号 mock，
+        # 新版符号表变化使 test_change_pct_guard 等直接 AttributeError。
         run: |
           pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "akshare==1.18.81"
           pip install pytest pytest-cov pytest-timeout
 
       - name: 按子 skill 维度分组测试（排除 heavy，由独立批次执行）
