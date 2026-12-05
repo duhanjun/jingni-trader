@@ -37,12 +37,25 @@ report.html 呈「年化 0.00% / 夏普 0.000 / 回撤 0.00% / 129 交易日」�
 
 from __future__ import annotations
 
+import importlib.util as _ilu
 import json
 import os
+import sys
 
 import pytest
 
-from scripts import report_artifact_health as rah
+# 按文件路径加载，避免 `from scripts import ...` 依赖 sys.modules["scripts"] 的归属：
+# pytest 收集全部测试模块时，其他 skill 的同名 scripts 包可能已占位
+# （实测 data-engine 的 scripts 抢走后本行 ImportError）。被测模块只用标准库。
+_RAH_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "scripts",
+    "report_artifact_health.py",
+)
+_rah_spec = _ilu.spec_from_file_location("_report_artifact_health", _RAH_PATH)
+rah = _ilu.module_from_spec(_rah_spec)
+sys.modules["_report_artifact_health"] = rah
+_rah_spec.loader.exec_module(rah)
 
 
 # ── 固件构造：最小归档目录 ────────────────────────────────────────────────

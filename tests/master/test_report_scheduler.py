@@ -26,6 +26,23 @@ _RS_PATH = os.path.join(_PROJECT_ROOT, "scripts", "report_scheduler.py")
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
+# 收集期 `scripts` 可能已被其他 skill 的同名包占用：pytest 在 -m 过滤时仍会
+# import 全部测试模块，skills/data-engine/scripts 等曾把 sys.modules["scripts"]
+# 抢走，导致本文件加载 report_scheduler → engine.py 在
+# `from scripts.config import WORK_DIR` 处 ImportError（报错指向 data-engine 的
+# config.py）。本目录（master）语义就是主调度器，故显式以仓库根 scripts 重建包。
+_SCRIPTS_DIR = os.path.join(_PROJECT_ROOT, "scripts")
+for _k in [k for k in sys.modules if k == "scripts" or k.startswith("scripts.")]:
+    sys.modules.pop(_k, None)
+_master_spec_pkg = _ilu.spec_from_file_location(
+    "scripts",
+    os.path.join(_SCRIPTS_DIR, "__init__.py"),
+    submodule_search_locations=[_SCRIPTS_DIR],
+)
+_master_pkg = _ilu.module_from_spec(_master_spec_pkg)
+sys.modules["scripts"] = _master_pkg
+_master_spec_pkg.loader.exec_module(_master_pkg)
+
 _rs_spec = _ilu.spec_from_file_location("_report_scheduler", _RS_PATH)
 rs = _ilu.module_from_spec(_rs_spec)
 sys.modules["_report_scheduler"] = rs

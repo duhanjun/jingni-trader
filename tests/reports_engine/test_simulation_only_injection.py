@@ -32,6 +32,14 @@ REPORTS_SCRIPTS = os.path.join(ROOT, "skills", "reports-engine", "scripts")
 REPO_ROOT = os.path.abspath(os.path.join(ROOT, "..", "..", "..", ".."))
 PRIMITIVES_PATH = os.path.join(REPO_ROOT, "core", "generator", "primitives.py")
 
+# primitives.py 属于 jingni-agents 收敛仓库的 A 树（<repo>/core/...），
+# trader 独立仓库没有 core/ 目录，硬加载会 FileNotFoundError 打断整目录收集。
+if not os.path.isfile(PRIMITIVES_PATH):
+    pytest.skip(
+        f"缺 core/generator/primitives.py（门禁工程树仅存在于 jingni-agents 收敛仓库）: {PRIMITIVES_PATH}",
+        allow_module_level=True,
+    )
+
 
 def _load_primitives():
     """按文件路径加载门禁/裁决共用的判定纯函数。
