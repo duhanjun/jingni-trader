@@ -158,12 +158,23 @@ jobs:
           set -o pipefail
           echo "===== heavy batch: ${{ matrix.batch }} ====="
           # -p no:randomly：禁用随机顺序，保证原生库加载顺序确定
-          # --timeout=120 --timeout-method=thread：单用例超时护栏
           # -x 不启用：允许同批次内多用例失败一次暴露全貌
+          #
+          # 2026-12-05：marker 由 `heavy` 扩为 `heavy or requires_alphalens or requires_sklearn`。
+          # 起因：这两类重型用例此前只有 jingni-agents 的私有 nightly（计费）在跑，
+          #   本仓库反而漏跑——quick-regression 的 addopts 排除了它们，full-regression
+          #   排除 heavy，heavy-regression 又只认 heavy 标记，三处缝隙叠起来等于没人测。
+          # 本仓库是公开仓库、Actions 不计费，且 requirements.txt 已含
+          #   alphalens-reloaded / scikit-learn / lightgbm，具备执行条件，最该由这里兜底。
+          # 覆盖：requires_alphalens 2 个文件、requires_sklearn 15 个文件，
+          #   全部落在本 job 的 3 个 batch 目录（integration / master / factor_engine）内。
+          # --timeout：由 120 提到 600，与 jingni-agents pytest.ini 的实测结论对齐
+          #   （该仓实测最慢用例 236s，alphalens 因子计算 + sklearn 模型训练远超 120s）。
+          #   120s 对新增的这两类属于"护栏误杀"，会把正确用例判成挂起。
           pytest "${{ matrix.batch }}" \
-            -m "heavy and not requires_network" \
+            -m "(heavy or requires_alphalens or requires_sklearn) and not requires_network" \
             -p no:randomly \
-            --timeout=120 --timeout-method=thread \
+            --timeout=600 --timeout-method=thread \
             -q -ra || echo "BATCH_FAILED=1" >> "$GITHUB_ENV"
           echo "批次 ${{ matrix.batch }} 执行结束"
 
