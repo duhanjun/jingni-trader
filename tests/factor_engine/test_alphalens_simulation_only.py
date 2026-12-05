@@ -55,8 +55,15 @@ def _load_module(name: str, path: str):
 
 @pytest.fixture(scope="module")
 def verify_simulation_only():
-    """真实实现的产物校验函数（单一事实源判据，不在此复刻）。"""
-    assert os.path.isfile(PRIMITIVES_PATH), f"primitives.py 不存在: {PRIMITIVES_PATH}"
+    """真实实现的产物校验函数（单一事实源判据，不在此复刻）。
+
+    primitives.py 属 jingni-agents 收敛仓库的 A 树（<repo>/core/...），
+    trader 独立仓库无 core/ 目录：此处跳过并说明归属，而不是让用例 error。
+    """
+    if not os.path.isfile(PRIMITIVES_PATH):
+        pytest.skip(
+            f"缺 core/generator/primitives.py（门禁工程树仅存在于 jingni-agents 收敛仓库）: {PRIMITIVES_PATH}"
+        )
     return _load_module("_jt_primitives_for_sim", PRIMITIVES_PATH).verify_simulation_only
 
 
